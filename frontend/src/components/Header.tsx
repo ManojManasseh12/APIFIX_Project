@@ -5,6 +5,7 @@ import { ProfileSidebar } from "./ProfileSidebar";
 export type WorkspaceTab = "dashboard" | "diagnose" | "ask";
 
 type HealthInfo = {
+  runner?: string;
   retrieval_backend?: string;
   providers?: string[];
   diagnose_engine?: "langgraph" | "legacy";
@@ -36,12 +37,20 @@ export function Header({
       .catch(() => setHealth(null));
   }, []);
 
+  // Report exactly what /api/health says. Supabase retrieval uses PostgreSQL
+  // full-text search + pgvector; BM25 is only the local Chroma fallback.
   const searchLabel =
     health?.retrieval_backend === "supabase"
-      ? "pgvector + BM25 hybrid (Supabase)"
+      ? "PostgreSQL full-text (Supabase)"
       : health?.retrieval_backend === "local"
-        ? "Chroma + BM25 hybrid (local)"
-        : "hybrid retrieval";
+        ? "Chroma + BM25 (local)"
+        : "unknown";
+  const runnerLabel =
+    health?.runner === "httpx"
+      ? "HTTPX async"
+      : health?.runner
+        ? health.runner
+        : "unknown";
   const modelLabel =
     health?.providers && health.providers.length > 0
       ? health.providers
@@ -135,7 +144,7 @@ export function Header({
       {/* ── Row 2: Status pills sub-bar ── */}
       <div className="flex items-center gap-2 border-t border-slate-100 bg-slate-50/60 px-6 py-1.5">
         <div className="shrink-0 rounded-full border border-slate-200 bg-white px-2.5 py-0.5 text-[11px] font-medium text-slate-600 shadow-2xs">
-          Runner: <span className="font-semibold text-slate-800">HTTPX async</span>
+          Runner: <span className="font-semibold text-slate-800">{runnerLabel}</span>
         </div>
         <div className="shrink-0 rounded-full border border-slate-200 bg-white px-2.5 py-0.5 text-[11px] font-medium text-slate-600 shadow-2xs">
           Search: <span className="font-semibold text-slate-800">{searchLabel}</span>

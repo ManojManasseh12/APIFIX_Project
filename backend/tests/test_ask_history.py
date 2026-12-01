@@ -76,6 +76,59 @@ def test_ask_history_roundtrip(monkeypatch, tmp_path):
     assert saved_one["answer"] == "updated answer"
 
 
+def test_ask_history_title_rename_delete_and_user_scope(monkeypatch, tmp_path):
+    """Titles default from the first question; mutations are owner-scoped."""
+    monkeypatch.setattr(settings, "database_url", "")
+    monkeypatch.setattr(settings, "runs_db", tmp_path / "runs.sqlite3")
+    ask_chats.initialize()
+
+    ask_chats.save(
+        {
+            "turn_id": "alice-turn",
+            "user_id": "alice",
+            "question": "  How do I make POST retries safe?  ",
+            "answer": "Use an Idempotency-Key header.",
+            "citations": [],
+        }
+    )
+    ask_chats.save(
+        {
+            "turn_id": "bob-turn",
+            "user_id": "bob",
+            "question": "What is a 422?",
+            "answer": "A validation error.",
+            "citations": [],
+        }
+    )
+
+    alice = ask_chats.list_turns(user_id="alice")
+    assert alice[0]["title"] == "How do I make POST retries safe?"
+
+    # A different user cannot rename or delete Alice's turn.
+    assert ask_chats.rename_turn("alice-turn", "Stolen", user_id="bob") is False
+    assert ask_chats.delete_turn("alice-turn", user_id="bob") is False
+    assert ask_chats.list_turns(user_id="alice")[0]["title"] == (
+        "How do I make POST retries safe?"
+    )
+
+    # The owner can rename it, and the change is persisted.
+    assert ask_chats.rename_turn("alice-turn", "Safe retries", user_id="alice") is True
+    assert ask_chats.list_turns(user_id="alice")[0]["title"] == "Safe retries"
+
+    # The owner can delete it, removing the row from the store.
+    assert ask_chats.delete_turn("alice-turn", user_id="alice") is True
+    assert all(turn["turn_id"] != "alice-turn" for turn in ask_chats.list_turns())
+    assert ask_chats.delete_turn("alice-turn", user_id="alice") is False
+
+
+def test_default_title_trims_whitespace_and_long_questions():
+    assert ask_chats.default_title("  a   b  ") == "a b"
+    long = "x" * 200
+    title = ask_chats.default_title(long)
+    assert len(title) <= 80
+    assert title.endswith("…")
+
+
 def test_ask_history_never_raises_on_backend_failure(monkeypatch):
     def broken():
         raise RuntimeError("backend down")

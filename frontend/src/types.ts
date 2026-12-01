@@ -47,6 +47,8 @@ export type AskTurnSummary = {
   created_at: string;
   question: string;
   answer: string;
+  /** Persisted chat title; falls back to the first question when null. */
+  title?: string | null;
   provider: string | null;
   tool: string | null;
   tool_label: string | null;

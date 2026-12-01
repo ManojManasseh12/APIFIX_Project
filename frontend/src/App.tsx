@@ -555,7 +555,10 @@ export default function App() {
             </div>
           </div>
         ) : (
-          <AskPanel />
+          <AskPanel
+            userEmail={session?.user?.email ?? null}
+            onSignOut={handleSignOut}
+          />
         )}
       </main>
     </div>

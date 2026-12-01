@@ -355,3 +355,59 @@ def test_format_tool_result_reads_like_a_sentence():
         "ip", {"ip": "8.8.8.8", "city": "Mountain View", "region": "California",
                "country": "United States", "isp": "Google LLC", "org": None}
     ) == "8.8.8.8 — Mountain View, California, United States (Google LLC)"
+
+
+# ── Tools & plugins gating (the switches the sidebar sends) ──────────────────
+
+def test_tool_group_mapping():
+    from app.routes.ask import _tool_group
+
+    assert _tool_group("github_issues") == "github"
+    assert _tool_group("sentry_events") == "sentry"
+    assert _tool_group("gcal_events") == "google-calendar"
+    assert _tool_group("gmail_search") == "gmail"
+    assert _tool_group("google_write", {"action": "event"}) == "google-calendar"
+    assert _tool_group("google_write", {"action": "draft"}) == "gmail"
+    # Built-in debug helpers are always available, so they have no group.
+    for helper in ("time", "epoch", "decode", "dns", "ip"):
+        assert _tool_group(helper) is None
+
+
+def test_ask_stream_refuses_a_switched_off_connector(monkeypatch):
+    """enabled_tools is enforced server-side before the tool executes."""
+    from fastapi.testclient import TestClient
+
+    import app.routes.ask as ask_module
+    from app.ai.router import RouteDecision
+    from app.main import app
+
+    async def fake_route(question: str):
+        return RouteDecision(
+            route="tool:github_issues", via="rule", args={"repo": "octocat/Hello-World"}
+        )
+
+    monkeypatch.setattr(ask_module, "route_question", fake_route)
+    client = TestClient(app)
+
+    disabled = client.post(
+        "/api/ask",
+        json={
+            "question": "List open GitHub issues",
+            "enabled_tools": ["sentry"],
+        },
+    )
+    assert disabled.status_code == 200
+    assert "tool_disabled" in disabled.text
+    assert "event: tool" not in disabled.text
+
+    enabled = client.post(
+        "/api/ask",
+        json={
+            "question": "List open GitHub issues",
+            "enabled_tools": ["github"],
+        },
+    )
+    assert enabled.status_code == 200
+    assert "tool_disabled" not in enabled.text
+    # It reached the executor (which then reports the missing token cleanly).
+    assert "event: tool" in enabled.text

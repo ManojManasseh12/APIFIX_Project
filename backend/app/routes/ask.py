@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from app.ai.prompts import build_ask_context
@@ -27,7 +27,7 @@ from app.connectors.sentry import SentryError
 from app.mcp import google
 from app.mcp.google import GoogleError
 from app.core.errors import AllProvidersFailed, StreamInterrupted
-from app.core.models import AskRequest
+from app.core.models import AskRenameRequest, AskRequest
 from app.db import ask_chats
 from app.observability import (
     current_trace_id,
@@ -48,6 +48,37 @@ async def ask_history(
     """Recent Ask turns (newest first) for the Ask history panel."""
     user_id = user["user_id"] if user else None
     return {"turns": ask_chats.list_turns(limit=min(limit, 50), user_id=user_id)}
+
+
+@router.patch("/ask/history/{turn_id}")
+async def rename_ask_turn(
+    turn_id: str,
+    payload: AskRenameRequest,
+    user: dict | None = Depends(get_current_user),
+) -> dict:
+    """Rename one saved chat, only if it belongs to the signed-in user."""
+    title = payload.title.strip()
+    if not title:
+        raise HTTPException(status_code=422, detail="A title is required.")
+    user_id = user["user_id"] if user else None
+    if not ask_chats.rename_turn(turn_id, title, user_id=user_id):
+        raise HTTPException(status_code=404, detail="Chat not found.")
+    return {
+        "renamed": True,
+        "turn_id": turn_id,
+        "title": ask_chats.default_title(title),
+    }
+
+
+@router.delete("/ask/history/{turn_id}")
+async def delete_ask_turn(
+    turn_id: str, user: dict | None = Depends(get_current_user)
+) -> dict:
+    """Delete one saved chat from the database, scoped to its owner."""
+    user_id = user["user_id"] if user else None
+    if not ask_chats.delete_turn(turn_id, user_id=user_id):
+        raise HTTPException(status_code=404, detail="Chat not found.")
+    return {"deleted": True, "turn_id": turn_id}
 
 # Every routed tool: an executor taking the args dict, plus a label builder.
 _TOOL_EXECUTORS = {
@@ -289,6 +320,21 @@ def _tool_preview_label(tool_name: str, args: dict) -> str:
     return tool_name
 
 
+def _tool_group(tool_name: str, args: dict | None = None) -> str | None:
+    """Which switchable connector group owns a tool (None = always-on helper)."""
+    if tool_name.startswith("github_"):
+        return "github"
+    if tool_name.startswith("sentry_"):
+        return "sentry"
+    if tool_name.startswith("gcal_"):
+        return "google-calendar"
+    if tool_name == "gmail_search":
+        return "gmail"
+    if tool_name == "google_write":
+        return "google-calendar" if (args or {}).get("action") == "event" else "gmail"
+    return None
+
+
 def _require_providers() -> tuple:
     providers = get_providers()
     if not providers:
@@ -315,6 +361,28 @@ async def ask(
             trace_summary.update({"route": decision.route, "via": decision.via})
             if decision.route != "rag":
                 tool_name = decision.route.split(":", 1)[1]
+
+                # Respect the Tools & plugins switches for connector-backed
+                # tools. The built-in debug helpers are always available.
+                group = _tool_group(tool_name, decision.args)
+                if (
+                    group
+                    and payload.enabled_tools is not None
+                    and group not in payload.enabled_tools
+                ):
+                    trace_summary["error"] = "tool_disabled"
+                    yield sse(
+                        "error",
+                        {
+                            "code": "tool_disabled",
+                            "message": (
+                                f"{group} is switched off. Turn it on in "
+                                "Tools & plugins to use live data."
+                            ),
+                        },
+                    )
+                    return
+
                 trace_summary["tool"] = tool_name
                 yield sse(
                     "tool",

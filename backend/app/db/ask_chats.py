@@ -28,7 +28,8 @@ create table if not exists ask_turns (
     provider text,
     tool text,
     tool_label text,
-    citations jsonb not null default '[]'::jsonb
+    citations jsonb not null default '[]'::jsonb,
+    title text
 )
 """
 
@@ -43,9 +44,21 @@ create table if not exists ask_turns (
     provider text,
     tool text,
     tool_label text,
-    citations text
+    citations text,
+    title text
 )
 """
+
+# Titles are the first question, trimmed to a size that fits a sidebar row.
+_TITLE_MAX = 80
+
+
+def default_title(question: str | None) -> str:
+    """A readable default chat title from the first question."""
+    text = " ".join((question or "").split())
+    if len(text) <= _TITLE_MAX:
+        return text
+    return text[: _TITLE_MAX - 1].rstrip() + "…"
 
 _pg_ready = False
 
@@ -74,6 +87,7 @@ def _ensure_pg_table() -> None:
         connection.execute(
             "alter table ask_turns add column if not exists user_id text"
         )
+        connection.execute("alter table ask_turns add column if not exists title text")
     _pg_ready = True
 
 
@@ -86,6 +100,8 @@ def _ensure_sqlite_columns() -> None:
         }
         if "user_id" not in names:
             connection.execute("alter table ask_turns add column user_id text")
+        if "title" not in names:
+            connection.execute("alter table ask_turns add column title text")
 
 
 def _user_filter(user_id: str | None) -> str:
@@ -97,7 +113,12 @@ def _save_sqlite(turn: dict[str, Any]) -> None:
     _ensure_sqlite_columns()
     with _get_sqlite_connection() as connection:
         connection.execute(
-            "insert or replace into ask_turns values (?,?,?,?,?,?,?,?,?,?)",
+            """
+            insert or replace into ask_turns (
+                turn_id, created_at, user_id, session_id, question, answer,
+                provider, tool, tool_label, citations, title
+            ) values (?,?,?,?,?,?,?,?,?,?,?)
+            """,
             (
                 turn["turn_id"],
                 time.time(),
@@ -109,6 +130,7 @@ def _save_sqlite(turn: dict[str, Any]) -> None:
                 turn.get("tool"),
                 turn.get("tool_label"),
                 json.dumps(turn.get("citations", [])),
+                turn.get("title") or default_title(turn.get("question")),
             ),
         )
 
@@ -122,8 +144,8 @@ def _save_supabase(turn: dict[str, Any]) -> None:
             """
             insert into ask_turns (
                 turn_id, user_id, session_id, question, answer,
-                provider, tool, tool_label, citations
-            ) values (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                provider, tool, tool_label, citations, title
+            ) values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             on conflict (turn_id) do update set
                 user_id = excluded.user_id,
                 session_id = excluded.session_id,
@@ -132,7 +154,8 @@ def _save_supabase(turn: dict[str, Any]) -> None:
                 provider = excluded.provider,
                 tool = excluded.tool,
                 tool_label = excluded.tool_label,
-                citations = excluded.citations
+                citations = excluded.citations,
+                title = excluded.title
             """,
             (
                 turn["turn_id"],
@@ -144,6 +167,7 @@ def _save_supabase(turn: dict[str, Any]) -> None:
                 turn.get("tool"),
                 turn.get("tool_label"),
                 json.dumps(turn.get("citations", [])),
+                turn.get("title") or default_title(turn.get("question")),
             ),
         )
 
@@ -196,7 +220,7 @@ def list_turns(limit: int = 10, user_id: str | None = None) -> list[dict[str, An
             with psycopg.connect(settings.database_url, autocommit=True) as conn:
                 rows = conn.execute(
                     f"""
-                    select turn_id, created_at, question, answer, provider, tool, tool_label, citations
+                    select turn_id, created_at, question, answer, provider, tool, tool_label, citations, title
                     from ask_turns {where} order by created_at desc limit %s
                     """,
                     ((user_id, limit) if user_id else (limit,)),
@@ -209,7 +233,7 @@ def list_turns(limit: int = 10, user_id: str | None = None) -> list[dict[str, An
             with _get_sqlite_connection() as conn:
                 rows = conn.execute(
                     f"""
-                    select turn_id, created_at, question, answer, provider, tool, tool_label, citations
+                    select turn_id, created_at, question, answer, provider, tool, tool_label, citations, title
                     from ask_turns {_user_filter(user_id)} order by created_at desc limit ?
                     """,
                     ((user_id, limit) if user_id else (limit,)),
@@ -232,12 +256,81 @@ def list_turns(limit: int = 10, user_id: str | None = None) -> list[dict[str, An
                 "tool": row[5],
                 "tool_label": row[6],
                 "citations": _parse_citations(row[7]),
+                "title": row[8] or default_title(row[2]),
             }
             for index, row in enumerate(rows)
         ]
     except Exception:
         logger.warning("Could not read Ask history", exc_info=True)
         return []
+
+
+def _owner_clause(user_id: str | None, placeholder: str) -> tuple[str, tuple]:
+    """WHERE suffix + params that scope a mutation to its owner.
+
+    With auth on, only the signed-in user's own turns can be changed; legacy
+    rows with a NULL user_id are not mutable by everyone.
+    """
+    if user_id:
+        return f" and user_id = {placeholder}", (user_id,)
+    return "", ()
+
+
+def rename_turn(turn_id: str, title: str, user_id: str | None = None) -> bool:
+    """Rename one saved turn. Returns False when it does not exist for this user."""
+    title = default_title(title)
+    try:
+        if uses_supabase():
+            import psycopg
+
+            _ensure_pg_table()
+            suffix, owner_params = _owner_clause(user_id, "%s")
+            with psycopg.connect(settings.database_url, autocommit=True) as conn:
+                result = conn.execute(
+                    f"update ask_turns set title = %s where turn_id = %s{suffix}",
+                    (title, turn_id, *owner_params),
+                )
+                return result.rowcount > 0
+
+        _ensure_sqlite_columns()
+        suffix, owner_params = _owner_clause(user_id, "?")
+        with _get_sqlite_connection() as conn:
+            cursor = conn.execute(
+                f"update ask_turns set title = ? where turn_id = ?{suffix}",
+                (title, turn_id, *owner_params),
+            )
+            return cursor.rowcount > 0
+    except Exception:
+        logger.warning("Could not rename Ask history turn", exc_info=True)
+        return False
+
+
+def delete_turn(turn_id: str, user_id: str | None = None) -> bool:
+    """Delete one saved turn from the database. Scoped to its owner."""
+    try:
+        if uses_supabase():
+            import psycopg
+
+            _ensure_pg_table()
+            suffix, owner_params = _owner_clause(user_id, "%s")
+            with psycopg.connect(settings.database_url, autocommit=True) as conn:
+                result = conn.execute(
+                    f"delete from ask_turns where turn_id = %s{suffix}",
+                    (turn_id, *owner_params),
+                )
+                return result.rowcount > 0
+
+        _ensure_sqlite_columns()
+        suffix, owner_params = _owner_clause(user_id, "?")
+        with _get_sqlite_connection() as conn:
+            cursor = conn.execute(
+                f"delete from ask_turns where turn_id = ?{suffix}",
+                (turn_id, *owner_params),
+            )
+            return cursor.rowcount > 0
+    except Exception:
+        logger.warning("Could not delete Ask history turn", exc_info=True)
+        return False
 
 
 def initialize() -> None:

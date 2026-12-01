@@ -27,10 +27,4 @@
     <circle cx="328" cy="740" r="6"/><circle cx="1172" cy="842" r="7"/>
     <circle cx="1428" cy="804" r="6"/><circle cx="1534" cy="864" r="6"/>
   </g>
-  <g fill="#347d88" fill-opacity=".2" font-family="monospace" font-size="13">
-    <text x="80" y="116">REQUEST / RESPONSE</text>
-    <text x="1260" y="112">STATUS: 200 OK</text>
-    <text x="82" y="914">TRACE_ID  .  7F3A</text>
-    <text x="1260" y="920">API_DIAGNOSTICS</text>
-  </g>
 </svg>

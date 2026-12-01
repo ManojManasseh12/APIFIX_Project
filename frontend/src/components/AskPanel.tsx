@@ -4,6 +4,7 @@ import { authedFetch, disconnectGoogle, getConnections, startGoogleConnect } fro
 import { streamAsk } from "../lib/sse";
 import { AskSidebar } from "./AskSidebar";
 import { AskActivityIndicator, LiveToolBadge } from "./AskActivity";
+import { MarkdownAnswer } from "./MarkdownAnswer";
 import type {
   AskMessage,
   AskTurnSummary,
@@ -103,20 +104,36 @@ const TOOL_CARDS = [
   },
 ];
 
-function relativeTime(iso: string): string {
-  const then = new Date(iso).getTime();
-  if (Number.isNaN(then)) return "";
-  const minutes = Math.round((Date.now() - then) / 60000);
-  if (minutes < 1) return "just now";
-  if (minutes < 60) return `${minutes}m ago`;
-  const hours = Math.round(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
-  const days = Math.round(hours / 24);
-  if (days < 7) return `${days}d ago`;
-  return new Date(then).toLocaleDateString();
+function loadToolPrefs(): Record<string, boolean> {
+  // Gmail and Calendar are deliberately off for new users; the other
+  // connector groups follow their real backend connection state.
+  const defaults: Record<string, boolean> = {
+    github: true,
+    sentry: true,
+    "google-calendar": false,
+    gmail: false,
+  };
+  try {
+    const raw = localStorage.getItem("apifix.ask.tools");
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object") return defaults;
+    for (const [key, value] of Object.entries(parsed)) {
+      if (typeof value === "boolean" && key in defaults) defaults[key] = value;
+    }
+  } catch {
+    // Private mode / storage disabled — use the defaults.
+  }
+  return defaults;
 }
 
-export function AskPanel() {
+export function AskPanel({
+  userEmail = null,
+  onSignOut,
+}: {
+  userEmail?: string | null;
+  onSignOut?: () => void;
+}) {
   const [messages, setMessages] = useState<AskMessage[]>([]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
@@ -142,12 +159,13 @@ export function AskPanel() {
   // that instead of showing documentation chunks.
   const [lastTool, setLastTool] = useState<{ tool: string; label: string | null } | null>(null);
   const [askHistory, setAskHistory] = useState<AskTurnSummary[]>([]);
+  // Only the conversation currently loaded from history is highlighted.
+  const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
   // History arrives from the backend after the panel mounts; show an
   // honest loading state instead of flashing "0 saved" first.
   const [historyLoading, setHistoryLoading] = useState(true);
-  // ChatGPT-style Connections sidebar: remembered per browser. On a first
-  // visit it opens on desktop and stays closed on phones (where it would
-  // otherwise cover the chat behind a drawer).
+  // ChatGPT-style Chats sidebar: remembered per browser. On a first visit
+  // it opens on desktop and stays closed on phones (where it is a drawer).
   const [connectionsOpen, setConnectionsOpen] = useState<boolean>(() => {
     try {
       const stored = localStorage.getItem("apifix.ask.sidebar");
@@ -158,12 +176,17 @@ export function AskPanel() {
       return true;
     }
   });
-  const bottomRef = useRef<HTMLDivElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  // Auto-scroll only while the reader is already near the newest message.
+  const stickToBottomRef = useRef(true);
   // Real connection state from the backend — never assumed by the UI.
   const [connections, setConnections] = useState<ConnectionsResponse | null>(null);
   const [connectionsError, setConnectionsError] = useState<string | null>(null);
   const [googleBusy, setGoogleBusy] = useState(false);
+  // Per-user connector switch state. The list is sent with every /api/ask
+  // request and the backend refuses disabled connector tools.
+  const [toolPrefs, setToolPrefs] = useState<Record<string, boolean>>(loadToolPrefs);
   // Result of the OAuth round trip (?google=connected|error&message=…).
   const [connectNotice, setConnectNotice] = useState<
     { kind: "ok" | "error"; text: string } | null
@@ -174,8 +197,22 @@ export function AskPanel() {
   const sessionRef = useRef<string>(crypto.randomUUID());
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    if (!stickToBottomRef.current) return;
+    const list = listRef.current;
+    if (!list) return;
+    // Jump on the next frame so the newly rendered token is measured first.
+    const frame = requestAnimationFrame(() => {
+      list.scrollTop = list.scrollHeight;
+    });
+    return () => cancelAnimationFrame(frame);
   }, [messages, busy]);
+
+  function handleListScroll() {
+    const list = listRef.current;
+    if (!list) return;
+    const distance = list.scrollHeight - list.scrollTop - list.clientHeight;
+    stickToBottomRef.current = distance < 80;
+  }
 
   useEffect(() => () => streamAbortRef.current?.abort(), []);
 
@@ -273,6 +310,31 @@ export function AskPanel() {
     }
   }, [connectionsOpen]);
 
+  // Remember the Tools & plugins switches as well.
+  useEffect(() => {
+    try {
+      localStorage.setItem("apifix.ask.tools", JSON.stringify(toolPrefs));
+    } catch {
+      // Storage disabled — switches still work for this visit.
+    }
+  }, [toolPrefs]);
+
+  // Ctrl/Cmd+K starts a new chat, like ChatGPT.
+  useEffect(() => {
+    function onShortcut(event: globalThis.KeyboardEvent) {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        resetChat();
+      }
+    }
+    window.addEventListener("keydown", onShortcut);
+    return () => window.removeEventListener("keydown", onShortcut);
+  }, [busy]);
+
+  const enabledTools = Object.entries(toolPrefs)
+    .filter(([, enabled]) => enabled)
+    .map(([id]) => id);
+
   async function ask(question: string) {
     await runAsk(question);
   }
@@ -285,6 +347,9 @@ export function AskPanel() {
   async function runAsk(question: string, replaceIndex?: number) {
     const trimmed = question.trim();
     if (!trimmed || busy) return;
+
+    stickToBottomRef.current = true;
+    setActiveTurnId(null);
 
     // The assistant message that receives the tokens.
     const assistantIndex = replaceIndex ?? messages.length + 1;
@@ -319,6 +384,9 @@ export function AskPanel() {
   async function submitEdit(index: number, text: string) {
     const trimmed = text.trim();
     if (!trimmed || busy) return;
+
+    stickToBottomRef.current = true;
+    setActiveTurnId(null);
 
     const base = messages.slice(0, index);
     const history = base
@@ -370,7 +438,12 @@ export function AskPanel() {
 
     try {
       await streamAsk(
-        { question, history, session_id: sessionRef.current },
+        {
+          question,
+          history,
+          session_id: sessionRef.current,
+          enabled_tools: enabledTools,
+        },
         (event, data) => {
         if (event === "tool") {
           // The router decided: show the real activity, not a generic label.
@@ -496,6 +569,9 @@ export function AskPanel() {
 
   function resetChat() {
     if (busy) return;
+    stickToBottomRef.current = true;
+    sessionRef.current = crypto.randomUUID();
+    setActiveTurnId(null);
     setMessages([]);
     setInput("");
     setError(null);
@@ -514,6 +590,8 @@ export function AskPanel() {
 
   function restoreTurn(turn: AskTurnSummary) {
     if (busy) return;
+    stickToBottomRef.current = true;
+    setActiveTurnId(turn.turn_id);
     setMessages([
       { role: "user", content: turn.question },
       {
@@ -540,16 +618,43 @@ export function AskPanel() {
     );
   }
 
+  async function renameTurn(turnId: string, title: string) {
+    const response = await authedFetch(
+      `/api/ask/history/${encodeURIComponent(turnId)}`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title }),
+      }
+    );
+    if (!response.ok) {
+      throw new Error(`Could not rename this chat (HTTP ${response.status}).`);
+    }
+    const body = (await response.json().catch(() => ({}))) as { title?: string };
+    setAskHistory((previous) =>
+      previous.map((turn) =>
+        turn.turn_id === turnId ? { ...turn, title: body.title ?? title } : turn
+      )
+    );
+  }
+
+  async function deleteTurn(turnId: string) {
+    const response = await authedFetch(
+      `/api/ask/history/${encodeURIComponent(turnId)}`,
+      { method: "DELETE" }
+    );
+    if (!response.ok) {
+      throw new Error(`Could not delete this chat (HTTP ${response.status}).`);
+    }
+    setAskHistory((previous) => previous.filter((turn) => turn.turn_id !== turnId));
+    if (activeTurnId === turnId) {
+      resetChat();
+    }
+  }
+
   return (
     <>
-      {connectionsOpen && (
-        <div
-          className="fixed inset-0 z-30 bg-slate-900/40 lg:hidden"
-          onClick={() => setConnectionsOpen(false)}
-          aria-hidden="true"
-        />
-      )}
-      <div className="mx-auto flex max-w-[1750px] items-start gap-5">
+      <div className="mx-auto flex max-w-[1750px] items-stretch gap-4 lg:h-[calc(100dvh-9.5rem)]">
         <AskSidebar
           open={connectionsOpen}
           onToggle={() => setConnectionsOpen((value) => !value)}
@@ -559,32 +664,51 @@ export function AskPanel() {
           onConnectGoogle={() => void connectGoogle()}
           onDisconnectGoogle={() => void disconnectGoogleAccount()}
           googleBusy={googleBusy}
+          history={askHistory}
+          historyLoading={historyLoading}
+          activeTurnId={activeTurnId}
+          busy={busy}
+          onSelectTurn={restoreTurn}
+          onNewChat={resetChat}
+          onRenameTurn={renameTurn}
+          onDeleteTurn={deleteTurn}
+          toolPrefs={toolPrefs}
+          onToggleTool={(id, enabled) =>
+            setToolPrefs((previous) => ({ ...previous, [id]: enabled }))
+          }
+          userEmail={userEmail}
+          onSignOut={onSignOut}
         />
-        <div className="grid min-w-0 flex-1 grid-cols-1 gap-5 lg:grid-cols-12">
-          <section className="flex min-h-[70vh] flex-col rounded-2xl border-2 border-teal-400 bg-white p-5 shadow-xs lg:col-span-8">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
-          <div>
-            <h2 className="text-sm font-bold text-slate-900">API assistant</h2>
-            <p className="mt-1 text-xs text-slate-500">
-              Ask about endpoints, status codes, auth, pagination, webhooks, and more.
-            </p>
-          </div>
-          <div className="flex items-center gap-2">
+        <section className="flex min-h-[70vh] min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border-2 border-teal-400 bg-white p-5 shadow-xs lg:h-full lg:min-h-0">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+          <div className="flex min-w-0 items-center gap-2.5">
             <button
               type="button"
               onClick={() => setConnectionsOpen(true)}
-              aria-label="Open connections"
-              className="rounded-full border border-slate-200 bg-white px-3 py-1 text-[11px] font-semibold text-slate-600 transition-colors hover:border-slate-300 hover:text-slate-800 lg:hidden"
+              aria-label="Open chat sidebar"
+              className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-600 transition-colors hover:border-slate-300 hover:text-slate-800 lg:hidden"
             >
-              🔌 Connections
+              <svg
+                className="h-4 w-4"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M4 6h16M4 12h16M4 18h16" />
+              </svg>
             </button>
-            <button
-              onClick={resetChat}
-              disabled={busy || messages.length === 0}
-              className="rounded-full border border-slate-200 bg-white px-3 py-1 text-[11px] font-semibold text-slate-600 transition-colors hover:border-slate-300 hover:text-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              New chat
-            </button>
+            <div className="min-w-0">
+              <h2 className="text-sm font-bold text-slate-900">API assistant</h2>
+              <p className="mt-1 truncate text-xs text-slate-500">
+                Ask about endpoints, status codes, auth, pagination, webhooks, and more.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
             {provider && (
               <span className="rounded-full border border-teal-200 bg-teal-50 px-3 py-1 text-[11px] font-semibold text-teal-700">
                 {provider}
@@ -596,7 +720,7 @@ export function AskPanel() {
         {connectNotice && (
           <div
             role="status"
-            className={`mt-3 flex items-start justify-between gap-3 rounded-lg border px-3 py-2 text-[11px] leading-snug ${
+            className={`mt-3 flex shrink-0 items-start justify-between gap-3 rounded-lg border px-3 py-2 text-[11px] leading-snug ${
               connectNotice.kind === "ok"
                 ? "border-emerald-200 bg-emerald-50 text-emerald-800"
                 : "border-amber-200 bg-amber-50 text-amber-800"
@@ -614,7 +738,12 @@ export function AskPanel() {
           </div>
         )}
 
-        <div className="mt-4 flex-1 space-y-4 overflow-y-auto pr-1">
+        <div
+          ref={listRef}
+          onScroll={handleListScroll}
+          data-testid="ask-messages"
+          className="mt-4 flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pr-1"
+        >
           {messages.length === 0 && (
             <div>
               <p className="text-xs leading-relaxed text-slate-600">
@@ -805,7 +934,10 @@ export function AskPanel() {
                     📖 From the docs
                   </span>
                 )}
-                <div className="whitespace-pre-wrap">{message.content}</div>
+                <MarkdownAnswer
+                  content={message.content}
+                  citations={message.citations}
+                />
 
                 {message.insufficient && (
                   <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-2 py-1.5 text-[11px] text-amber-800">
@@ -906,16 +1038,15 @@ export function AskPanel() {
               )}
             </div>
           ))}
-          <div ref={bottomRef} />
         </div>
 
         {error && (
-          <div className="mt-3 rounded-xl border border-rose-200 bg-rose-50 p-2.5 text-xs text-rose-700">
+          <div className="mt-3 shrink-0 rounded-xl border border-rose-200 bg-rose-50 p-2.5 text-xs text-rose-700">
             {error}
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="mt-3 border-t border-slate-100 pt-3">
+        <form onSubmit={handleSubmit} className="mt-4 shrink-0 border-t border-slate-100 pt-4">
           <div className="flex items-end gap-2">
             <textarea
               ref={inputRef}
@@ -929,53 +1060,48 @@ export function AskPanel() {
             <button
               type="submit"
               disabled={busy || !input.trim()}
-              className="rounded-xl bg-teal-600 px-4 py-3 text-xs font-bold text-white transition-colors hover:bg-teal-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+              aria-disabled={busy || !input.trim()}
+              className="rounded-xl border border-teal-600 bg-teal-600 px-4 py-3 text-xs font-bold text-white transition-colors hover:bg-teal-700 disabled:cursor-not-allowed disabled:border-slate-300 disabled:bg-slate-200 disabled:text-slate-500 disabled:shadow-none disabled:hover:bg-slate-200"
             >
               {busy ? "Streaming" : "Ask"}
             </button>
           </div>
-          <p className="mt-2 text-[10px] text-slate-400">
+          <p className="mt-2 text-[10px] text-slate-500">
             Documentation-backed where possible. Only the last 4 messages are sent as context
             to keep answers fast and cheap.
           </p>
         </form>
       </section>
 
-      <aside className="space-y-5 lg:col-span-4">
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+      <aside className="hidden min-h-0 w-[350px] shrink-0 flex-col gap-4 overflow-y-auto pr-1 xl:flex xl:h-full">
+        <section className="shrink-0 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
           <h2 className="text-sm font-bold text-slate-900">How to read an answer</h2>
-          <ul className="mt-3 space-y-3">
-            <li className="flex gap-2.5">
-              <span className="mt-0.5 shrink-0 rounded-full border border-violet-200 bg-violet-50 px-2 py-0.5 text-[10px] font-semibold text-violet-700">
-                ⚡ Live tool
-              </span>
-              <p className="text-[11px] leading-snug text-slate-600">
-                A real function just ran (decoder, epoch, DNS, IP, clock). The
-                value is computed at answer time — fresh and exact.
-              </p>
-            </li>
-            <li className="flex gap-2.5">
-              <span className="mt-0.5 shrink-0 rounded-full border border-teal-200 bg-teal-50 px-2 py-0.5 text-[10px] font-semibold text-teal-700">
-                📖 From the docs
-              </span>
-              <p className="text-[11px] leading-snug text-slate-600">
-                Written from your indexed documentation. Check the cited
-                sources under the answer — they link to the exact pages used.
-              </p>
-            </li>
-            <li className="flex gap-2.5">
-              <span className="mt-0.5 shrink-0 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-700">
-                ⚠ Partial
-              </span>
-              <p className="text-[11px] leading-snug text-slate-600">
-                Flagged when the docs didn't cover the whole question; the
-                flagged part is general guidance, not a documented fact.
-              </p>
-            </li>
-          </ul>
+          <div className="mt-3 grid grid-cols-[7rem_1fr] items-start gap-x-3 gap-y-2.5">
+            <span className="inline-flex h-6 w-fit items-center whitespace-nowrap rounded-full border border-violet-200 bg-violet-50 px-2 text-[10px] font-semibold text-violet-700">
+              ⚡ Live tool
+            </span>
+            <p className="text-[11px] leading-snug text-slate-600">
+              A real function just ran (decoder, epoch, DNS, IP, clock). The
+              value is computed at answer time — fresh and exact.
+            </p>
+            <span className="inline-flex h-6 w-fit items-center whitespace-nowrap rounded-full border border-teal-200 bg-teal-50 px-2 text-[10px] font-semibold text-teal-700">
+              📖 From the docs
+            </span>
+            <p className="text-[11px] leading-snug text-slate-600">
+              Written from your indexed documentation. Check the cited
+              sources under the answer — they link to the exact pages used.
+            </p>
+            <span className="inline-flex h-6 w-fit items-center whitespace-nowrap rounded-full border border-amber-200 bg-amber-50 px-2 text-[10px] font-semibold text-amber-700">
+              ⚠ Partial
+            </span>
+            <p className="text-[11px] leading-snug text-slate-600">
+              Flagged when the docs didn't cover the whole question; the
+              flagged part is general guidance, not a documented fact.
+            </p>
+          </div>
         </section>
 
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+        <section className="shrink-0 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
           <h2 className="text-sm font-bold text-slate-900">API concepts</h2>
           <p className="mt-1 text-xs text-slate-500">
             Tap a topic to ask about it.
@@ -994,10 +1120,10 @@ export function AskPanel() {
           </div>
         </section>
 
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+        <section className="shrink-0 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-bold text-slate-900">Grounded sources</h2>
-            <span className="text-[11px] text-slate-400">
+            <span className="text-[11px] text-slate-500">
               {latestSources.length} retrieved
             </span>
           </div>
@@ -1039,67 +1165,7 @@ export function AskPanel() {
             </ul>
           )}
         </section>
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-bold text-slate-900">Ask history</h2>
-            <span className="text-[11px] text-slate-400">
-              {historyLoading ? "loading…" : `${askHistory.length} saved`}
-            </span>
-          </div>
-          {historyLoading ? (
-            <ul className="mt-3 space-y-2" aria-hidden="true">
-              {[0, 1].map((i) => (
-                <li
-                  key={i}
-                  className="h-[52px] animate-pulse rounded-xl border border-slate-200 bg-slate-100"
-                />
-              ))}
-            </ul>
-          ) : askHistory.length === 0 ? (
-            <p className="mt-3 text-xs text-slate-500">
-              Answered questions are saved automatically — like diagnosis runs — and
-              can be reopened here after a reload.
-            </p>
-          ) : (
-            <ul className="mt-3 max-h-[320px] space-y-2 overflow-y-auto pr-1">
-              {askHistory.map((turn) => (
-                <li key={turn.turn_id}>
-                  <button
-                    onClick={() => restoreTurn(turn)}
-                    disabled={busy}
-                    title={`Reopen: ${turn.question}`}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-left transition-colors hover:border-teal-300 hover:bg-teal-50 disabled:cursor-not-allowed disabled:opacity-60"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <p className="line-clamp-2 text-[11px] font-medium leading-snug text-slate-800">
-                        {turn.question}
-                      </p>
-                      <span className="shrink-0 text-[10px] text-slate-400">
-                        {relativeTime(turn.created_at)}
-                      </span>
-                    </div>
-                    <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                      {turn.tool ? (
-                        <span className="rounded-full border border-violet-200 bg-violet-50 px-2 py-0.5 text-[10px] font-semibold text-violet-700">
-                          ⚡ {turn.tool_label || turn.tool}
-                        </span>
-                      ) : (
-                        <span className="rounded-full border border-teal-200 bg-teal-50 px-2 py-0.5 text-[10px] font-semibold text-teal-700">
-                          📖 From the docs
-                        </span>
-                      )}
-                      {turn.provider && (
-                        <span className="text-[10px] text-slate-400">{turn.provider}</span>
-                      )}
-                    </div>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
       </aside>
-        </div>
       </div>
     </>
   );
