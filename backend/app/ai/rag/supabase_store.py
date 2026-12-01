@@ -1,11 +1,11 @@
 import asyncio
-import threading
 from datetime import date
 from typing import Any
 
 from app.ai.rag.fusion import dense_anchored_rrf
 from app.core.models import Chunk, SearchHit
 from app.core.config import settings
+from app.db import pg
 
 _SELECT_COLUMNS = """
   chunk_id, chunk_text, source_file, source_title, source_url, section, page,
@@ -51,16 +51,11 @@ class SupabaseStore:
     """pgvector-backed implementation of the RAG vector store interface."""
 
     def __init__(self, dsn: str | None = None):
-        import psycopg
-        from pgvector.psycopg import register_vector
-
-        self._lock = threading.RLock()
-        self.conn = psycopg.connect(
-            dsn or settings.database_url,
-            autocommit=True,
-            connect_timeout=10,
-        )
-        register_vector(self.conn)
+        self._dsn = dsn
+        # Fail fast at construction (so get_store can fall back to local) while
+        # leaving every query to check out its own short-lived pooled connection.
+        with pg.vector_connection(dsn):
+            pass
 
     async def insert(
         self, chunks: list[Chunk], vectors: list[list[float]]
@@ -82,7 +77,7 @@ class SupabaseStore:
                 )
 
         rows = [self._row(chunk, vector) for chunk, vector in zip(chunks, vectors)]
-        with self._lock, self.conn.cursor() as cur:
+        with pg.vector_connection(self._dsn) as conn, conn.cursor() as cur:
             cur.executemany(_UPSERT, rows)
         return len(chunks)
 
@@ -189,7 +184,7 @@ class SupabaseStore:
     ) -> list[dict[str, Any]]:
         from pgvector import Vector
 
-        with self._lock, self.conn.cursor() as cur:
+        with pg.vector_connection(self._dsn) as conn, conn.cursor() as cur:
             cur.execute(
                 f"""
                 select {_SELECT_COLUMNS},
@@ -217,7 +212,7 @@ class SupabaseStore:
     def _search_keyword(
         self, query: str, limit: int, api_name: str | None
     ) -> list[dict[str, Any]]:
-        with self._lock, self.conn.cursor() as cur:
+        with pg.vector_connection(self._dsn) as conn, conn.cursor() as cur:
             cur.execute(
                 f"""
                 with terms as (
@@ -277,7 +272,7 @@ class SupabaseStore:
         return await asyncio.to_thread(self._delete_source_sync, source)
 
     def _delete_source_sync(self, source: str) -> int:
-        with self._lock, self.conn.cursor() as cur:
+        with pg.vector_connection(self._dsn) as conn, conn.cursor() as cur:
             cur.execute(
                 "delete from kb_chunks where source_file = %s", (source,)
             )
@@ -287,7 +282,7 @@ class SupabaseStore:
         return await asyncio.to_thread(self._stats_sync)
 
     def _stats_sync(self) -> dict[str, Any]:
-        with self._lock, self.conn.cursor() as cur:
+        with pg.vector_connection(self._dsn) as conn, conn.cursor() as cur:
             cur.execute(
                 """
                 select coalesce(

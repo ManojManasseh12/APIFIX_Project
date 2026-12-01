@@ -243,6 +243,25 @@ async def test_upload_ingest_search_and_delete_over_httpx(
 ):
     import chromadb
 
+    chromadb = pytest.importorskip("chromadb")
+
+    from app.ai.rag.embedding import embedding
+
+    vector = [1.0] + [0.0] * (settings.embed_dim - 1)
+
+    async def embed_chunks(chunks):
+        return [list(vector) for _ in chunks]
+
+    async def embed_texts(texts, *args, **kwargs):
+        return [list(vector) for _ in texts]
+
+    async def embed_prompt(text):
+        return list(vector)
+
+    monkeypatch.setattr(embedding, "embed_chunks", embed_chunks)
+    monkeypatch.setattr(embedding, "embed_texts", embed_texts)
+    monkeypatch.setattr(embedding, "embed_prompt", embed_prompt)
+
     client = chromadb.PersistentClient(path=str(tmp_path / "chroma"))
     collection = client.get_or_create_collection(
         name="httpx_upload_test",
@@ -355,6 +374,66 @@ async def test_ask_streams_sse_over_httpx(monkeypatch):
     assert "event: retrieval" in body
     assert "event: done" in body
     assert '"citations": ["doc-1"]' in body
+
+
+async def test_cors_preflight_allows_patch_for_history_rename():
+    async with api_client() as client:
+        response = await client.options(
+            "/api/ask/history/turn-1",
+            headers={
+                "Origin": "http://localhost:5173",
+                "Access-Control-Request-Method": "PATCH",
+            },
+        )
+
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == "http://localhost:5173"
+    allowed = response.headers["access-control-allow-methods"]
+    assert "PATCH" in allowed
+
+
+async def test_ask_tool_stream_persists_the_llm_answer(monkeypatch):
+    """Regression: the tool branch must buffer tokens, not save format_tool_result."""
+    from app.ai.router import RouteDecision
+    from app.db import ask_chats
+    from app.routes import ask as routes_ask
+
+    async def route_question(question):
+        return RouteDecision(route="tool:time", via="rule", args={"city": "Tokyo"})
+
+    async def execute_tool(tool_name, args, user_id=None):
+        return {
+            "city": "Tokyo",
+            "weekday": "Friday",
+            "date": "2026-11-13",
+            "time_12h": "9:14 PM",
+            "timezone": "Asia/Tokyo",
+            "utc_offset": "+09:00",
+        }
+
+    async def stream(*args, **kwargs):
+        yield "test:model", "It is "
+        yield "test:model", "9:14 PM in Tokyo."
+
+    saved: list[dict] = []
+    monkeypatch.setattr(routes_ask, "route_question", route_question)
+    monkeypatch.setattr(routes_ask, "_execute_tool", execute_tool)
+    monkeypatch.setattr(routes_ask, "get_providers", lambda: [object()])
+    monkeypatch.setattr(routes_ask, "stream_with_fallback", stream)
+    monkeypatch.setattr(ask_chats, "save", lambda record: saved.append(record))
+
+    async with api_client() as client:
+        async with client.stream(
+            "POST", "/api/ask", json={"question": "what time is it in Tokyo?"}
+        ) as response:
+            body = await read_sse(response)
+
+    assert response.status_code == 200
+    assert "event: token" in body
+    # The streamed LLM text, not format_tool_result(), must reach done + DB.
+    assert '"answer": "It is 9:14 PM in Tokyo."' in body
+    assert saved and saved[0]["answer"] == "It is 9:14 PM in Tokyo."
+    assert saved[0]["tool"] == "time"
 
 
 async def test_httpx_client_is_using_the_real_app():

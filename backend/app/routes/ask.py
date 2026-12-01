@@ -1,3 +1,5 @@
+import asyncio
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
@@ -47,7 +49,11 @@ async def ask_history(
 ) -> dict[str, list[dict]]:
     """Recent Ask turns (newest first) for the Ask history panel."""
     user_id = user["user_id"] if user else None
-    return {"turns": ask_chats.list_turns(limit=min(limit, 50), user_id=user_id)}
+    return {
+        "turns": await asyncio.to_thread(
+            ask_chats.list_turns, limit=min(limit, 50), user_id=user_id
+        )
+    }
 
 
 @router.patch("/ask/history/{turn_id}")
@@ -61,7 +67,9 @@ async def rename_ask_turn(
     if not title:
         raise HTTPException(status_code=422, detail="A title is required.")
     user_id = user["user_id"] if user else None
-    if not ask_chats.rename_turn(turn_id, title, user_id=user_id):
+    if not await asyncio.to_thread(
+        ask_chats.rename_turn, turn_id, title, user_id=user_id
+    ):
         raise HTTPException(status_code=404, detail="Chat not found.")
     return {
         "renamed": True,
@@ -76,7 +84,9 @@ async def delete_ask_turn(
 ) -> dict:
     """Delete one saved chat from the database, scoped to its owner."""
     user_id = user["user_id"] if user else None
-    if not ask_chats.delete_turn(turn_id, user_id=user_id):
+    if not await asyncio.to_thread(
+        ask_chats.delete_turn, turn_id, user_id=user_id
+    ):
         raise HTTPException(status_code=404, detail="Chat not found.")
     return {"deleted": True, "turn_id": turn_id}
 
@@ -427,6 +437,7 @@ async def ask(
                         TOOL_SYSTEM_PROMPT,
                         build_tool_context(tool_name, decision.args, result),
                     ):
+                        buffer.append(token)
                         yield sse("token", {"text": token})
                         if await request.is_disconnected():
                             return
@@ -441,7 +452,8 @@ async def ask(
                             "fallback": "tool_result_only",
                         }
                     )
-                    ask_chats.save(
+                    await asyncio.to_thread(
+                        ask_chats.save,
                         {
                             "turn_id": generate_uuid(),
                             "user_id": user_id,
@@ -452,7 +464,7 @@ async def ask(
                             "tool": tool_name,
                             "tool_label": label,
                             "citations": [],
-                        }
+                        },
                     )
                     yield sse(
                         "done",
@@ -476,7 +488,8 @@ async def ask(
                         "answer_length": len(answer),
                     }
                 )
-                ask_chats.save(
+                await asyncio.to_thread(
+                    ask_chats.save,
                     {
                         "turn_id": generate_uuid(),
                         "user_id": user_id,
@@ -487,7 +500,7 @@ async def ask(
                         "tool": tool_name,
                         "tool_label": label,
                         "citations": [],
-                    }
+                    },
                 )
                 yield sse(
                     "done",
@@ -630,7 +643,8 @@ async def ask(
                 for chunk in retrieval.chunks
                 if chunk["chunk_id"] in cited
             ]
-            ask_chats.save(
+            await asyncio.to_thread(
+                ask_chats.save,
                 {
                     "turn_id": generate_uuid(),
                     "user_id": user_id,
@@ -641,7 +655,7 @@ async def ask(
                     "tool": None,
                     "tool_label": None,
                     "citations": saved_citations,
-                }
+                },
             )
 
             yield sse(

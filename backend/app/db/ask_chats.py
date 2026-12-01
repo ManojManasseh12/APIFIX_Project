@@ -14,6 +14,7 @@ import time
 from typing import Any
 
 from app.core.config import settings
+from app.db import pg
 
 logger = logging.getLogger(__name__)
 
@@ -78,9 +79,8 @@ def _ensure_pg_table() -> None:
     global _pg_ready
     if _pg_ready:
         return
-    import psycopg
 
-    with psycopg.connect(settings.database_url, autocommit=True) as connection:
+    with pg.connection() as connection:
         connection.execute(_PG_TABLE)
         # Tables created before authentication keep working: they gain the
         # column here, existing rows stay NULL (= legacy/pre-auth data).
@@ -105,8 +105,31 @@ def _ensure_sqlite_columns() -> None:
 
 
 def _user_filter(user_id: str | None) -> str:
-    """WHERE fragment scoping turns to one user (NULL = legacy/pre-auth)."""
-    return "where user_id = ? or user_id is null" if user_id else ""
+    """WHERE fragment scoping turns to one user (strict, no NULL leak)."""
+    return "where user_id = ?" if user_id else ""
+
+
+def _backfill_legacy_owner() -> None:
+    """Assign pre-auth turns (user_id NULL) to the configured owner, once."""
+    owner = settings.legacy_owner_id.strip()
+    if not owner:
+        return
+    try:
+        if uses_supabase():
+            with pg.connection() as conn:
+                conn.execute(
+                    "update ask_turns set user_id = %s where user_id is null",
+                    (owner,),
+                )
+        else:
+            _ensure_sqlite_columns()
+            with _get_sqlite_connection() as conn:
+                conn.execute(
+                    "update ask_turns set user_id = ? where user_id is null",
+                    (owner,),
+                )
+    except Exception:
+        logger.warning("Could not backfill legacy Ask owner", exc_info=True)
 
 
 def _save_sqlite(turn: dict[str, Any]) -> None:
@@ -136,10 +159,8 @@ def _save_sqlite(turn: dict[str, Any]) -> None:
 
 
 def _save_supabase(turn: dict[str, Any]) -> None:
-    import psycopg
-
     _ensure_pg_table()
-    with psycopg.connect(settings.database_url, autocommit=True) as connection:
+    with pg.connection() as connection:
         connection.execute(
             """
             insert into ask_turns (
@@ -214,10 +235,8 @@ def list_turns(limit: int = 10, user_id: str | None = None) -> list[dict[str, An
     """
     try:
         if uses_supabase():
-            import psycopg
-
-            where = "where user_id = %s or user_id is null" if user_id else ""
-            with psycopg.connect(settings.database_url, autocommit=True) as conn:
+            where = "where user_id = %s" if user_id else ""
+            with pg.connection() as conn:
                 rows = conn.execute(
                     f"""
                     select turn_id, created_at, question, answer, provider, tool, tool_label, citations, title
@@ -281,11 +300,9 @@ def rename_turn(turn_id: str, title: str, user_id: str | None = None) -> bool:
     title = default_title(title)
     try:
         if uses_supabase():
-            import psycopg
-
             _ensure_pg_table()
             suffix, owner_params = _owner_clause(user_id, "%s")
-            with psycopg.connect(settings.database_url, autocommit=True) as conn:
+            with pg.connection() as conn:
                 result = conn.execute(
                     f"update ask_turns set title = %s where turn_id = %s{suffix}",
                     (title, turn_id, *owner_params),
@@ -309,11 +326,9 @@ def delete_turn(turn_id: str, user_id: str | None = None) -> bool:
     """Delete one saved turn from the database. Scoped to its owner."""
     try:
         if uses_supabase():
-            import psycopg
-
             _ensure_pg_table()
             suffix, owner_params = _owner_clause(user_id, "%s")
-            with psycopg.connect(settings.database_url, autocommit=True) as conn:
+            with pg.connection() as conn:
                 result = conn.execute(
                     f"delete from ask_turns where turn_id = %s{suffix}",
                     (turn_id, *owner_params),
@@ -339,6 +354,7 @@ def initialize() -> None:
         _ensure_pg_table()
     else:
         _ensure_sqlite_columns()
+    _backfill_legacy_owner()
 
 
 async def initialize_async() -> None:

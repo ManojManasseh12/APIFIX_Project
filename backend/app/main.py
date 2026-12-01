@@ -6,11 +6,12 @@ from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.core.auth import get_current_user
-from app.core.config import settings
+from app.core.config import settings, migrate_legacy_data_paths
+from app.core.ratelimit import RateLimitMiddleware
 from app.ai.rag.embedding import embedding
 from app.ai.rag.retriever import close_retriever
 from app.connectors import github, sentry
-from app.db import ask_chats, runs
+from app.db import ask_chats, pg, runs
 from app.mcp import store as mcp_store
 from app.observability import shutdown_tracing
 from app.routes import (
@@ -37,6 +38,8 @@ logger = logging.getLogger("uvicorn.error")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    if settings.migrate_data_paths:
+        migrate_legacy_data_paths()
     backend = "Supabase" if runs.uses_supabase() else "SQLite"
     logger.info("Initializing run history (%s backend)...", backend)
     await runs.initialize_async()
@@ -57,6 +60,10 @@ async def lifespan(app: FastAPI):
     except Exception:
         logger.warning("Could not close the retriever", exc_info=True)
     try:
+        pg.close()
+    except Exception:
+        logger.warning("Could not close the Postgres pool", exc_info=True)
+    try:
         embedding.close()
     except Exception:
         logger.warning("Could not close the embedding client", exc_info=True)
@@ -69,6 +76,10 @@ app = FastAPI(title="APIFix AI", version="0.1.0", lifespan=lifespan)
 
 frontend_origins = settings.cors_origins
 
+# Added before CORS so CORS stays the outermost middleware: a 429 response
+# still carries the headers the browser needs to read it.
+app.add_middleware(RateLimitMiddleware)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=frontend_origins,
@@ -76,7 +87,7 @@ app.add_middleware(
     # allow those preview origins too (still scoped to this project's domain).
     allow_origin_regex=r"https://[a-z0-9-]+\.apifix-project\.pages\.dev",
     allow_credentials=False,
-    allow_methods=["GET", "POST", "DELETE"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
     allow_headers=["*"],
 )
 

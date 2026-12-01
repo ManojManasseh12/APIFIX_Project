@@ -7,9 +7,6 @@ Covers the contract of app/db/profiles.record_login:
 * a database failure is swallowed — authentication must keep working.
 """
 
-import sys
-from types import SimpleNamespace
-
 import pytest
 
 from app.core.config import settings
@@ -39,15 +36,17 @@ class _FakeConnection:
         return False
 
 
-def _install_fake_psycopg(monkeypatch, recorder, fail=False):
-    """Swap psycopg for a fake that records executes (or raises)."""
-    def connect(url, autocommit=False):
+def _install_fake_pg(monkeypatch, recorder, fail=False):
+    """Swap the pool checkout for a fake that records executes (or raises)."""
+    from contextlib import contextmanager
+
+    @contextmanager
+    def connection():
         if fail:
             raise RuntimeError("database unreachable")
-        return _FakeConnection(recorder)
+        yield _FakeConnection(recorder)
 
-    fake = SimpleNamespace(connect=connect)
-    monkeypatch.setitem(sys.modules, "psycopg", fake)
+    monkeypatch.setattr(profiles.pg, "connection", connection)
 
 
 def test_record_login_is_a_noop_without_database_url(monkeypatch):
@@ -56,14 +55,14 @@ def test_record_login_is_a_noop_without_database_url(monkeypatch):
     def _must_not_connect(*args, **kwargs):
         raise AssertionError("record_login must not touch the DB without DATABASE_URL")
 
-    monkeypatch.setitem(sys.modules, "psycopg", SimpleNamespace(connect=_must_not_connect))
+    monkeypatch.setattr(profiles.pg, "connection", _must_not_connect)
     profiles.record_login({"user_id": "user-1", "email": "a@example.com"})
     profiles.record_login(None)
 
 
 def test_record_login_upserts_once_per_interval(monkeypatch):
     recorder = []
-    _install_fake_psycopg(monkeypatch, recorder)
+    _install_fake_pg(monkeypatch, recorder)
     monkeypatch.setattr(settings, "database_url", "postgres://db")
 
     user = {
@@ -90,7 +89,7 @@ def test_record_login_upserts_once_per_interval(monkeypatch):
 
 def test_record_login_defaults_provider_to_email(monkeypatch):
     recorder = []
-    _install_fake_psycopg(monkeypatch, recorder)
+    _install_fake_pg(monkeypatch, recorder)
     monkeypatch.setattr(settings, "database_url", "postgres://db")
 
     profiles.record_login({"user_id": "user-1", "email": "a@example.com"})
@@ -98,7 +97,7 @@ def test_record_login_defaults_provider_to_email(monkeypatch):
 
 
 def test_database_failure_never_breaks_login(monkeypatch):
-    _install_fake_psycopg(monkeypatch, [], fail=True)
+    _install_fake_pg(monkeypatch, [], fail=True)
     monkeypatch.setattr(settings, "database_url", "postgres://db")
 
     # Must not raise — the caller is the auth dependency.
@@ -108,17 +107,19 @@ def test_database_failure_never_breaks_login(monkeypatch):
 def test_transient_failure_is_retried_on_next_request(monkeypatch):
     """The throttle is only set after a SUCCESSFUL write, so a transient
     DB failure is retried immediately (not deferred by the 5-min TTL)."""
+    from contextlib import contextmanager
+
     recorder = []
     calls = {"n": 0}
 
-    def flaky_connect(url, autocommit=False):
+    @contextmanager
+    def flaky_connection():
         calls["n"] += 1
         if calls["n"] == 1:
             raise RuntimeError("transient outage")
-        return _FakeConnection(recorder)
+        yield _FakeConnection(recorder)
 
-    fake = SimpleNamespace(connect=flaky_connect)
-    monkeypatch.setitem(sys.modules, "psycopg", fake)
+    monkeypatch.setattr(profiles.pg, "connection", flaky_connection)
     monkeypatch.setattr(settings, "database_url", "postgres://db")
 
     user = {"user_id": "user-1", "email": "a@example.com"}

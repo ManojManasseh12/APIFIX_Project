@@ -68,3 +68,28 @@ def test_list_runs_sqlite_returns_iso_timestamps(monkeypatch, tmp_path):
     created_at = listed[0]["created_at"]
     # ISO with a "T" separator and a timezone offset, matching ask_chats.
     assert "T" in created_at and ("+" in created_at or "Z" in created_at)
+
+
+def test_legacy_run_rows_are_private_until_backfilled(monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "database_url", "")
+    monkeypatch.setattr(settings, "runs_db", tmp_path / "runs.sqlite3")
+    monkeypatch.setattr(settings, "legacy_owner_id", "")
+    runs.initialize()
+    runs.save({"run_id": "legacy", "method": "GET", "url": "https://a.test", "status": 200})
+    runs.save(
+        {
+            "run_id": "alice",
+            "user_id": "alice",
+            "method": "GET",
+            "url": "https://b.test",
+            "status": 200,
+        }
+    )
+
+    assert [r["run_id"] for r in runs.list_runs(user_id="alice")] == ["alice"]
+
+    monkeypatch.setattr(settings, "legacy_owner_id", "alice")
+    runs.initialize()
+    ids = {r["run_id"] for r in runs.list_runs(user_id="alice")}
+    assert ids == {"alice", "legacy"}
+    assert runs.list_runs(user_id="bob") == []

@@ -21,6 +21,7 @@ import time
 from typing import Any
 
 from app.core.config import settings
+from app.db import pg
 
 logger = logging.getLogger(__name__)
 
@@ -67,10 +68,8 @@ def record_login(user: dict[str, Any] | None) -> None:
             return
 
     try:
-        import psycopg
-
         global _pg_ready
-        with psycopg.connect(settings.database_url, autocommit=True) as connection:
+        with pg.connection() as connection:
             if not _pg_ready:
                 connection.execute(_PG_TABLE)
                 _pg_ready = True

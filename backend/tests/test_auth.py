@@ -143,9 +143,11 @@ def test_another_users_token_cannot_see_private_rows(monkeypatch, tmp_path):
     assert response.json()["runs"] == []
 
 
-def test_legacy_null_rows_stay_visible_to_the_owner(monkeypatch, tmp_path):
+def test_legacy_null_rows_are_private_until_backfilled(monkeypatch, tmp_path):
+    """Pre-auth rows must not be readable by every signed-in user."""
     monkeypatch.setattr(settings, "database_url", "")
     monkeypatch.setattr(settings, "runs_db", tmp_path / "runs.sqlite3")
+    monkeypatch.setattr(settings, "legacy_owner_id", "")
     private_key = _enable_auth(monkeypatch)
     runs.initialize()
 
@@ -163,8 +165,14 @@ def test_legacy_null_rows_stay_visible_to_the_owner(monkeypatch, tmp_path):
         }
     )
     token = _make_token(private_key)
-    response = client.get("/api/runs", headers=_auth_header(token))
-    assert [row["run_id"] for row in response.json()["runs"]] == ["pre-auth"]
+    hidden = client.get("/api/runs", headers=_auth_header(token))
+    assert hidden.json()["runs"] == []
+
+    # The documented one-time LEGACY_OWNER_ID backfill opts the owner in.
+    monkeypatch.setattr(settings, "legacy_owner_id", "user-111")
+    runs.initialize()
+    visible = client.get("/api/runs", headers=_auth_header(token))
+    assert [row["run_id"] for row in visible.json()["runs"]] == ["pre-auth"]
 
 
 def test_expired_token_is_rejected(monkeypatch, tmp_path):

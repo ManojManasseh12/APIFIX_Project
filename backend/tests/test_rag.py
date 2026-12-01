@@ -178,7 +178,7 @@ def test_insert_is_idempotent_and_normalizes_chroma_metadata():
 
 
 def test_vector_store_uses_installed_chroma_collection_api(tmp_path):
-    import chromadb
+    chromadb = pytest.importorskip("chromadb")
 
     client = chromadb.PersistentClient(path=str(tmp_path))
     collection = client.get_or_create_collection(

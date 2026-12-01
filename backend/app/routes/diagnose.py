@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 from fastapi import APIRouter, Depends, Request
@@ -216,7 +217,8 @@ async def diagnose(
                 }
             )
 
-            runs.save(
+            await asyncio.to_thread(
+                runs.save,
                 {
                     "run_id": run_id,
                     "user_id": user_id,
@@ -228,7 +230,7 @@ async def diagnose(
                     "provider": provider_name,
                     "diagnosis": text,
                     "patch": patch,
-                }
+                },
             )
 
             yield sse(

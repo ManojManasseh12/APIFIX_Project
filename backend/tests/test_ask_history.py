@@ -121,6 +121,44 @@ def test_ask_history_title_rename_delete_and_user_scope(monkeypatch, tmp_path):
     assert ask_chats.delete_turn("alice-turn", user_id="alice") is False
 
 
+def test_legacy_null_rows_are_private_until_backfilled(monkeypatch, tmp_path):
+    """Rows saved before auth must not leak to every signed-in user."""
+    monkeypatch.setattr(settings, "database_url", "")
+    monkeypatch.setattr(settings, "runs_db", tmp_path / "runs.sqlite3")
+    monkeypatch.setattr(settings, "legacy_owner_id", "")
+    ask_chats.initialize()
+
+    ask_chats.save(
+        {
+            "turn_id": "legacy-turn",
+            "user_id": None,
+            "question": "pre-auth question",
+            "answer": "pre-auth answer",
+            "citations": [],
+        }
+    )
+    ask_chats.save(
+        {
+            "turn_id": "alice-turn",
+            "user_id": "alice",
+            "question": "alice question",
+            "answer": "alice answer",
+            "citations": [],
+        }
+    )
+
+    assert [t["turn_id"] for t in ask_chats.list_turns(user_id="alice")] == [
+        "alice-turn"
+    ]
+
+    # The documented one-time backfill hands legacy rows to the owner only.
+    monkeypatch.setattr(settings, "legacy_owner_id", "alice")
+    ask_chats.initialize()
+    ids = {t["turn_id"] for t in ask_chats.list_turns(user_id="alice")}
+    assert ids == {"alice-turn", "legacy-turn"}
+    assert ask_chats.list_turns(user_id="bob") == []
+
+
 def test_default_title_trims_whitespace_and_long_questions():
     assert ask_chats.default_title("  a   b  ") == "a b"
     long = "x" * 200

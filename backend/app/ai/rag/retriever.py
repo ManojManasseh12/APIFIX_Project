@@ -1,13 +1,13 @@
 import asyncio
 import json
 import logging
-import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from app.ai.rag.embedding import embedding
 from app.ai.rag.fusion import dense_anchored_rrf
 from app.core.config import settings
+from app.db import pg
 
 logger = logging.getLogger(__name__)
 
@@ -110,20 +110,17 @@ class SupabaseRetriever:
     """pgvector retriever used when RETRIEVAL_BACKEND=supabase."""
 
     def __init__(self):
-        import psycopg
-        from pgvector.psycopg import register_vector
-
-        self.conn = psycopg.connect(settings.database_url, autocommit=True)
-        register_vector(self.conn)
-        # One connection is shared across asyncio.to_thread workers; a lock
-        # keeps concurrent cursors from interleaving on the same socket
-        # (same pattern as SupabaseStore's RLock).
-        self._lock = threading.RLock()
+        # Borrow a pooled pgvector connection once to fail fast (and keep the
+        # local-store fallback in get_retriever) when the DB is unreachable.
+        # Queries below check out short-lived pooled connections instead of
+        # sharing one socket that dies when Supabase recycles it.
+        with pg.vector_connection():
+            pass
 
     def _search_dense(self, vector, api_name):
         from pgvector import Vector
 
-        with self._lock, self.conn.cursor() as cur:
+        with pg.vector_connection() as conn, conn.cursor() as cur:
             cur.execute(
                 """
                 select chunk_id, chunk_text, source_url, source_title, section, page,
@@ -149,7 +146,7 @@ class SupabaseRetriever:
             return [dict(zip(columns, row)) for row in cur.fetchall()]
 
     def _search_keyword(self, query, api_name):
-        with self._lock, self.conn.cursor() as cur:
+        with pg.vector_connection() as conn, conn.cursor() as cur:
             cur.execute(
                 """
                 select chunk_id, chunk_text, source_url, source_title, section, page,
@@ -184,16 +181,8 @@ class SupabaseRetriever:
         )
 
     def close(self) -> None:
-        """Release the shared Postgres connection at app shutdown."""
-        conn = getattr(self, "conn", None)
-        if conn is None:
-            return
-        try:
-            conn.close()
-        except Exception:
-            logger.warning("Could not close the Supabase retriever", exc_info=True)
-        finally:
-            self.conn = None
+        """Kept for the shutdown hook; the shared pool owns the connections."""
+        return None
 
     def _search_sync(
         self, vector: list[float], query: str, api_name: str | None, path: str

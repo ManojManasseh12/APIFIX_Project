@@ -214,8 +214,9 @@ backend/app/ai/      LLM fallback chain, prompts, prompt context builders
 backend/app/ai/rag/  RAG loading, chunking, embeddings, ChromaDB, and pipeline
 backend/app/routes/  one APIRouter per feature (health, test, diagnose, ask, ...)
 backend/app/utils/   shared helpers (UUID generation)
-backend/uploads/     local uploaded documents (gitignored)
-backend/data/chroma/ persistent ChromaDB files (gitignored)
+data/                knowledge base, datasets, and runtime artifacts
+data/uploads/        local uploaded documents (gitignored)
+data/chroma/         persistent ChromaDB files (gitignored)
 backend/mock_api/    deterministic local API
 backend/scripts/     provider check, ingestion, local index, scenario runner
 backend/tests/       unit, route, retrieval, security, and seed tests

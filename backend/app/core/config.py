@@ -5,6 +5,9 @@ from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
+# One root for every runtime artifact (uploads, Chroma, SQLite history, seed
+# KB) so deployment volumes and backups only need to mount/copy one path.
+DATA_DIR = BACKEND_DIR.parent / "data"
 
 # Frontends that may call the API no matter what FRONTEND_ORIGIN says:
 # the Vite dev server and the deployed Cloudflare Pages site.
@@ -19,11 +22,13 @@ load_dotenv()
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    chroma_dir: Path = BACKEND_DIR / "data" / "chroma"
-    runs_db: Path = BACKEND_DIR.parent / "data" / "runs.sqlite3"
-    upload_dir: Path = BACKEND_DIR / "uploads"
+    chroma_dir: Path = DATA_DIR / "chroma"
+    runs_db: Path = DATA_DIR / "runs.sqlite3"
+    upload_dir: Path = DATA_DIR / "uploads"
     seed_kb: bool = True
-    seed_kb_file: Path = BACKEND_DIR.parent / "data" / "kb_chunks.jsonl"
+    seed_kb_file: Path = DATA_DIR / "kb_chunks.jsonl"
+    # Move artifacts from the pre-DATA_DIR locations on startup (one time).
+    migrate_data_paths: bool = True
     # Gemini embedding model (same family as cloud_llm). The local tokenizer
     # below is used only for chunk sizing, never for embedding.
     embed_model: str = "gemini-embedding-001"
@@ -61,6 +66,13 @@ class Settings(BaseSettings):
     llm_retry_max_delay_s: float = Field(default=8.0, ge=0)
 
     database_url: str = ""
+    # One-time owner for rows saved before authentication (user_id NULL).
+    # Set this to the signed-in user's UUID once, run the app, then unset it:
+    # history reads are strictly scoped to the signed-in user.
+    legacy_owner_id: str = ""
+    # Per-identity requests per minute for /api/ask, /api/diagnose,
+    # /api/ingest and /api/test. 0 disables the in-process limiter.
+    rate_limit_per_minute: int = Field(default=60, ge=0)
 
     # Supabase Auth (separate auth project). The auth project issues JWTs;
     # this backend only verifies them against the project's public JWKS.
@@ -193,3 +205,29 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
+
+
+def migrate_legacy_data_paths() -> None:
+    """Move artifacts written by older releases under ``DATA_DIR``.
+
+    Only runs when the new location does not exist yet, so a deploy that has
+    already switched never touches current data. Best effort: a failure logs a
+    warning and leaves the old path in place.
+    """
+    import logging
+    import shutil
+
+    logger = logging.getLogger(__name__)
+    for legacy, target in (
+        (BACKEND_DIR / "uploads", DATA_DIR / "uploads"),
+        (BACKEND_DIR / "data" / "chroma", DATA_DIR / "chroma"),
+    ):
+        try:
+            if legacy.exists() and not target.exists():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(legacy), str(target))
+                logger.info("Moved legacy data path %s -> %s", legacy, target)
+        except Exception:
+            logger.warning(
+                "Could not migrate legacy data path %s", legacy, exc_info=True
+            )

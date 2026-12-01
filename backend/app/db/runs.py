@@ -17,6 +17,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from app.core.config import settings
+from app.db import pg
 
 logger = logging.getLogger(__name__)
 
@@ -69,9 +70,8 @@ def _ensure_pg_table() -> None:
     global _pg_ready
     if _pg_ready:
         return
-    import psycopg
 
-    with psycopg.connect(settings.database_url, autocommit=True) as connection:
+    with pg.connection() as connection:
         connection.execute(_PG_TABLE)
         # Tables created before authentication keep working: they gain the
         # column here, existing rows stay NULL (= legacy/pre-auth data).
@@ -92,10 +92,32 @@ def _ensure_sqlite_columns() -> None:
 def _user_filter(user_id: str | None) -> str:
     """WHERE fragment scoping rows to one user.
 
-    Legacy rows saved before authentication have user_id NULL; they belong
-    to the project owner, so a scoped list keeps showing them.
+    Reads are strict: legacy NULL rows belong to no one and are only made
+    visible by the optional one-time ``LEGACY_OWNER_ID`` backfill in
+    ``initialize``.
     """
-    return "where user_id = ? or user_id is null" if user_id else ""
+    return "where user_id = ?" if user_id else ""
+
+
+def _backfill_legacy_owner() -> None:
+    """Assign pre-auth rows (user_id NULL) to the configured owner, once."""
+    owner = settings.legacy_owner_id.strip()
+    if not owner:
+        return
+    try:
+        if uses_supabase():
+            with pg.connection() as conn:
+                conn.execute(
+                    "update runs set user_id = %s where user_id is null", (owner,)
+                )
+        else:
+            _ensure_sqlite_columns()
+            with _get_sqlite_connection() as conn:
+                conn.execute(
+                    "update runs set user_id = ? where user_id is null", (owner,)
+                )
+    except Exception:
+        logger.warning("Could not backfill legacy run owner", exc_info=True)
 
 
 def _save_sqlite(run: dict[str, Any]) -> None:
@@ -125,10 +147,8 @@ def _save_sqlite(run: dict[str, Any]) -> None:
 
 
 def _save_supabase(run: dict[str, Any]) -> None:
-    import psycopg
-
     _ensure_pg_table()
-    with psycopg.connect(settings.database_url, autocommit=True) as connection:
+    with pg.connection() as connection:
         connection.execute(
             """
             insert into runs (
@@ -169,10 +189,8 @@ def list_runs(limit: int = 8, user_id: str | None = None) -> list[dict[str, Any]
     """
     try:
         if uses_supabase():
-            import psycopg
-
-            where = "where user_id = %s or user_id is null" if user_id else ""
-            with psycopg.connect(settings.database_url, autocommit=True) as conn:
+            where = "where user_id = %s" if user_id else ""
+            with pg.connection() as conn:
                 rows = conn.execute(
                     f"""
                     select run_id, created_at, method, url, status, provider
@@ -256,10 +274,8 @@ def dashboard_stats(user_id: str | None = None) -> dict[str, Any]:
     ``user_id`` scopes every aggregate to one authenticated user.
     """
     if uses_supabase():
-        import psycopg
-
-        where = "where user_id = %s or user_id is null" if user_id else ""
-        with psycopg.connect(settings.database_url, autocommit=True) as conn:
+        where = "where user_id = %s" if user_id else ""
+        with pg.connection() as conn:
             rows = conn.execute(
                 f"""
                 select created_at, method, url, status, provider
@@ -366,6 +382,7 @@ def initialize() -> None:
         _ensure_pg_table()
     else:
         _ensure_sqlite_columns()
+    _backfill_legacy_owner()
 
 
 async def initialize_async() -> None:
