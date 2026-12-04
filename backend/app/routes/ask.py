@@ -1,6 +1,6 @@
 import asyncio
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Path, Request
 from fastapi.responses import StreamingResponse
 
 from app.ai.prompts import build_ask_context
@@ -12,6 +12,7 @@ from app.ai.prompts import (
     build_tool_context,
 )
 from app.ai.router import route_question
+from app.ai.tool_groups import GROUP_LABELS, group_label, tool_group as _tool_group
 from app.ai.rag.pipeline import retrieve_for_api
 from app.ai.tools import (
     ToolError,
@@ -29,8 +30,8 @@ from app.connectors.sentry import SentryError
 from app.mcp import google
 from app.mcp.google import GoogleError
 from app.core.errors import AllProvidersFailed, StreamInterrupted
-from app.core.models import AskRenameRequest, AskRequest
-from app.db import ask_chats
+from app.core.models import AskRenameRequest, AskRequest, AskToolsRequest
+from app.db import ask_chats, ask_sessions
 from app.observability import (
     current_trace_id,
     hash_user_id,
@@ -54,6 +55,41 @@ async def ask_history(
             ask_chats.list_turns, limit=min(limit, 50), user_id=user_id
         )
     }
+
+
+@router.get("/ask/chats/{session_id}/tools")
+async def get_chat_tools(
+    session_id: str = Path(min_length=1, max_length=64),
+    user: dict | None = Depends(get_current_user),
+) -> dict:
+    """This chat's saved tool switches, or None when it was never configured."""
+    user_id = user["user_id"] if user else "local"
+    return {
+        "session_id": session_id,
+        "enabled_tools": await asyncio.to_thread(
+            ask_sessions.get, user_id, session_id
+        ),
+    }
+
+
+@router.put("/ask/chats/{session_id}/tools")
+async def put_chat_tools(
+    payload: AskToolsRequest,
+    session_id: str = Path(min_length=1, max_length=64),
+    user: dict | None = Depends(get_current_user),
+) -> dict:
+    """Remember this chat's switches so they survive a reload or another device."""
+    unknown = sorted(set(payload.enabled_tools) - set(GROUP_LABELS))
+    if unknown:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Unknown tool group(s): {', '.join(unknown)}.",
+        )
+    user_id = user["user_id"] if user else "local"
+    tools = await asyncio.to_thread(
+        ask_sessions.save, user_id, session_id, payload.enabled_tools
+    )
+    return {"session_id": session_id, "enabled_tools": tools}
 
 
 @router.patch("/ask/history/{turn_id}")
@@ -330,21 +366,6 @@ def _tool_preview_label(tool_name: str, args: dict) -> str:
     return tool_name
 
 
-def _tool_group(tool_name: str, args: dict | None = None) -> str | None:
-    """Which switchable connector group owns a tool (None = always-on helper)."""
-    if tool_name.startswith("github_"):
-        return "github"
-    if tool_name.startswith("sentry_"):
-        return "sentry"
-    if tool_name.startswith("gcal_"):
-        return "google-calendar"
-    if tool_name == "gmail_search":
-        return "gmail"
-    if tool_name == "google_write":
-        return "google-calendar" if (args or {}).get("action") == "event" else "gmail"
-    return None
-
-
 def _require_providers() -> tuple:
     providers = get_providers()
     if not providers:
@@ -367,27 +388,43 @@ async def ask(
                 return
 
             # ── Router: RAG for API questions, real tools for the rest ──
-            decision = await route_question(question)
+            # Connector tools default to off when a client omits the list:
+            # the backend owns this decision, never the UI.
+            enabled_groups = set(payload.enabled_tools or ())
+            decision = await route_question(question, enabled_groups)
             trace_summary.update({"route": decision.route, "via": decision.via})
+
+            if decision.blocked_tool:
+                trace_summary["error"] = "tool_disabled"
+                yield sse(
+                    "error",
+                    {
+                        "code": "tool_disabled",
+                        "message": (
+                            f"{group_label(decision.blocked_tool)} is switched off "
+                            "for this chat. Turn it on in Tools & plugins to use "
+                            "live data."
+                        ),
+                    },
+                )
+                return
+
             if decision.route != "rag":
                 tool_name = decision.route.split(":", 1)[1]
 
-                # Respect the Tools & plugins switches for connector-backed
-                # tools. The built-in debug helpers are always available.
+                # Second fence: the router already refuses a switched-off
+                # tool, but re-check so a future route cannot bypass it.
                 group = _tool_group(tool_name, decision.args)
-                if (
-                    group
-                    and payload.enabled_tools is not None
-                    and group not in payload.enabled_tools
-                ):
+                if group and group not in enabled_groups:
                     trace_summary["error"] = "tool_disabled"
                     yield sse(
                         "error",
                         {
                             "code": "tool_disabled",
                             "message": (
-                                f"{group} is switched off. Turn it on in "
-                                "Tools & plugins to use live data."
+                                f"{group_label(group)} is switched off for this "
+                                "chat. Turn it on in Tools & plugins to use live "
+                                "data."
                             ),
                         },
                     )

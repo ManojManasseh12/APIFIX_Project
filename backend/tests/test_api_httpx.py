@@ -241,8 +241,6 @@ async def test_request_rejects_absurd_timeout(mock_api):
 async def test_upload_ingest_search_and_delete_over_httpx(
     tmp_path, monkeypatch
 ):
-    import chromadb
-
     chromadb = pytest.importorskip("chromadb")
 
     from app.ai.rag.embedding import embedding
@@ -363,6 +361,9 @@ async def test_ask_streams_sse_over_httpx(monkeypatch):
     monkeypatch.setattr(routes_ask, "retrieve_for_api", retrieve_for_api)
     monkeypatch.setattr(routes_ask, "get_providers", lambda: [object()])
     monkeypatch.setattr(routes_ask, "stream_with_fallback", stream)
+    # Never let a stream test write a fake turn into the developer's local
+    # ask history (or a configured database).
+    monkeypatch.setattr(routes_ask.ask_chats, "save", lambda turn: None)
 
     async with api_client() as client:
         async with client.stream(
@@ -398,7 +399,7 @@ async def test_ask_tool_stream_persists_the_llm_answer(monkeypatch):
     from app.db import ask_chats
     from app.routes import ask as routes_ask
 
-    async def route_question(question):
+    async def route_question(question, enabled_groups=None):
         return RouteDecision(route="tool:time", via="rule", args={"city": "Tokyo"})
 
     async def execute_tool(tool_name, args, user_id=None):

@@ -381,7 +381,7 @@ def test_ask_stream_refuses_a_switched_off_connector(monkeypatch):
     from app.ai.router import RouteDecision
     from app.main import app
 
-    async def fake_route(question: str):
+    async def fake_route(question: str, enabled_groups=None):
         return RouteDecision(
             route="tool:github_issues", via="rule", args={"repo": "octocat/Hello-World"}
         )
@@ -411,3 +411,50 @@ def test_ask_stream_refuses_a_switched_off_connector(monkeypatch):
     assert "tool_disabled" not in enabled.text
     # It reached the executor (which then reports the missing token cleanly).
     assert "event: tool" in enabled.text
+
+
+# ── Per-chat tool switches ───────────────────────────────────────────────────
+# The router is the first fence: a connector group this chat switched off must
+# never be selected, so it can never be executed. Ask re-checks it as a second
+# fence, and the blocked group is still reported so the UI can name the switch.
+
+@pytest.mark.asyncio
+async def test_router_never_selects_a_switched_off_connector():
+    decision = await route_question(
+        "list open issues in octocat/Hello-World", enabled_groups=set()
+    )
+    assert decision.route == "rag"
+    assert decision.blocked_tool == "github"
+    # The intent is kept, so Ask can say "GitHub is switched off".
+    assert decision.via == "rule"
+
+    enabled = await route_question(
+        "list open issues in octocat/Hello-World", enabled_groups={"github"}
+    )
+    assert enabled.route == "tool:github_issues"
+    assert enabled.blocked_tool is None
+
+
+@pytest.mark.asyncio
+async def test_router_blocks_gmail_when_the_chat_has_it_off():
+    decision = await route_question(
+        "show my unread emails from billing@stripe.com", enabled_groups={"github"}
+    )
+    assert decision.route == "rag"
+    assert decision.blocked_tool == "gmail"
+
+
+@pytest.mark.asyncio
+async def test_router_keeps_always_on_helpers_available():
+    """time/epoch/decode/dns/ip are not connector-backed and have no switch."""
+    decision = await route_question("what time is it in Tokyo?", enabled_groups=set())
+    assert decision.route == "tool:time"
+    assert decision.blocked_tool is None
+
+
+@pytest.mark.asyncio
+async def test_router_without_a_group_list_keeps_old_behaviour():
+    """Omitting the list must not change routing; Ask applies the default."""
+    decision = await route_question("list open issues in octocat/Hello-World")
+    assert decision.route == "tool:github_issues"
+    assert decision.blocked_tool is None

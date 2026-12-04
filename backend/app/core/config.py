@@ -133,6 +133,7 @@ class Settings(BaseSettings):
     )
     google_oauth_auth_url: str = "https://accounts.google.com/o/oauth2/v2/auth"
     google_oauth_token_url: str = "https://oauth2.googleapis.com/token"
+    google_oauth_revoke_url: str = "https://oauth2.googleapis.com/revoke"
     google_calendar_mcp_url: str = "https://calendarmcp.googleapis.com/mcp/v1"
     google_gmail_mcp_url: str = "https://gmailmcp.googleapis.com/mcp/v1"
     # How the Calendar/Gmail tools reach Google:

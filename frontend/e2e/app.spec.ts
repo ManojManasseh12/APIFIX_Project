@@ -55,12 +55,45 @@ const googleOff = {
   scopes: [],
 };
 
+function dashboardStats(total: number) {
+  return {
+    total_runs: total,
+    failure_count: total,
+    daily_runs: [{ date: "2026-12-04", count: total }],
+    status_counts: [{ status: "4xx", count: total }],
+    provider_usage: [{ provider: "groq:openai/gpt-oss-120b", count: total }],
+    endpoints: [
+      { method: "POST", path: "/v1/thing", latest_status: 401, runs: total },
+    ],
+  };
+}
+
 /** Every connector off, so the sidebar can be tested without a backend. */
 async function mockNoConnections(page: Page) {
   await page.route("**/api/connections", (route) =>
     route.fulfill({
       status: 200,
       json: { github: githubOff, google: googleOff, sentry: sentryOff },
+    })
+  );
+}
+
+/** A connected Google account, so Calendar/Gmail render a real switch. */
+async function mockGoogleConnected(page: Page) {
+  await page.route("**/api/connections", (route) =>
+    route.fulfill({
+      status: 200,
+      json: {
+        github: githubOff,
+        sentry: sentryOff,
+        google: {
+          ...googleOff,
+          configured: true,
+          connected: true,
+          account: "me@example.com",
+          expires_at: "2026-11-20T12:00:00+00:00",
+        },
+      },
     })
   );
 }
@@ -123,23 +156,270 @@ test("loads the diagnose workspace and switches to Ask API", async ({ page }) =>
   await expect(page.getByRole("heading", { name: "AI diagnosis" })).toBeVisible();
 });
 
-test("header shows the real diagnose engine reported by health", async ({ page }) => {
+test("header status popover shows the real health facts", async ({ page }) => {
   await page.route("**/api/health", (route) =>
     route.fulfill({
       json: {
         ok: true,
+        runner: "httpx",
         retrieval_backend: "local",
         providers: ["groq"],
         diagnose_engine: "langgraph",
+        database: "sqlite",
       },
     })
   );
 
   await page.goto("/");
 
-  await expect(page.getByTitle(/LangGraph/)).toBeVisible();
-  await expect(page.getByText("Engine:")).toBeVisible();
-  await expect(page.getByText("LangGraph", { exact: true })).toBeVisible();
+  const statusButton = page.getByRole("button", { name: /System status/ });
+  await expect(statusButton).toBeVisible();
+  await statusButton.click();
+
+  const popover = page.getByRole("dialog", { name: "System status" });
+  await expect(popover).toBeVisible();
+  await expect(popover.getByText("Engine", { exact: true })).toBeVisible();
+  await expect(popover.getByText("LangGraph", { exact: true })).toBeVisible();
+  await expect(popover.getByText("HTTPX async")).toBeVisible();
+  await expect(popover.getByText("Groq")).toBeVisible();
+  await expect(popover.getByText(/from\s*\/api\/health/)).toBeVisible();
+});
+
+test("header status turns red when the backend cannot be reached", async ({
+  page,
+}) => {
+  await page.route("**/api/health", (route) =>
+    route.fulfill({ status: 500, body: "boom" })
+  );
+
+  await page.goto("/");
+
+  const statusButton = page.getByRole("button", {
+    name: /Backend unreachable/,
+  });
+  await expect(statusButton).toBeVisible();
+  await statusButton.click();
+
+  const popover = page.getByRole("dialog", { name: "System status" });
+  await expect(popover.getByText("Unavailable").first()).toBeVisible();
+  await expect(
+    popover.getByText("the backend did not answer /api/health").first()
+  ).toBeVisible();
+});
+
+test("dashboard Refresh refetches every card and shows the page shimmer", async ({
+  page,
+}) => {
+  let analyticsCalls = 0;
+  let runsCalls = 0;
+  let kbCalls = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+
+  await page.route("**/api/files", (route) =>
+    route.fulfill({ json: { files: [] } })
+  );
+  await page.route("**/api/kb/stats", (route) => {
+    kbCalls += 1;
+    return route.fulfill({ json: { chunk_count: 91, sources: [] } });
+  });
+  await page.route("**/api/runs", (route) => {
+    runsCalls += 1;
+    return route.fulfill({ json: { runs: [] } });
+  });
+  await page.route("**/api/runs/analytics", async (route) => {
+    analyticsCalls += 1;
+    if (analyticsCalls === 1) {
+      return route.fulfill({ json: dashboardStats(2) });
+    }
+    // Hold the refresh request so the shimmer can be observed.
+    await gate;
+    return route.fulfill({ json: dashboardStats(5) });
+  });
+
+  await page.goto("/");
+
+  const completed = page.getByText("Saved in run history").locator("..");
+  await expect(completed.getByText("2", { exact: true })).toBeVisible();
+
+  await page.getByRole("button", { name: "Refresh" }).click();
+
+  // The whole page switches to shimmer while every refetch is in flight.
+  await expect(page.getByRole("button", { name: "Refreshing…" })).toBeVisible();
+  await expect(page.getByText("Saved in run history")).toBeHidden();
+  await expect(page.locator(".animate-pulse").first()).toBeVisible();
+
+  release();
+  await expect(completed.getByText("5", { exact: true })).toBeVisible();
+
+  // Analytics, run history and KB stats all refreshed, not just one call.
+  expect(analyticsCalls).toBe(2);
+  expect(runsCalls).toBeGreaterThanOrEqual(2);
+  expect(kbCalls).toBeGreaterThanOrEqual(2);
+});
+
+test("repeated clicks on one action only send one request", async ({ page }) => {
+  // Hold each action open, dispatch two clicks in the same task (stronger
+  // than a real double-click), and prove only one request reached the API.
+  let analyticsCalls = 0;
+  let diagnoseCalls = 0;
+  let askCalls = 0;
+  let retestCalls = 0;
+  let releaseRefresh!: () => void;
+  let releaseDiagnose!: () => void;
+  let releaseAsk!: () => void;
+  let releaseRetest!: () => void;
+  const refreshGate = new Promise<void>((r) => (releaseRefresh = r));
+  const diagnoseGate = new Promise<void>((r) => (releaseDiagnose = r));
+  const askGate = new Promise<void>((r) => (releaseAsk = r));
+  const retestGate = new Promise<void>((r) => (releaseRetest = r));
+
+  await page.route("**/api/files", (route) =>
+    route.fulfill({ json: { files: [] } })
+  );
+  await page.route("**/api/kb/stats", (route) =>
+    route.fulfill({ json: { chunk_count: 91, sources: [] } })
+  );
+  await page.route("**/api/runs", (route) =>
+    route.fulfill({ json: { runs: [] } })
+  );
+  await page.route("**/api/runs/analytics", async (route) => {
+    analyticsCalls += 1;
+    if (analyticsCalls === 1) return route.fulfill({ json: dashboardStats(2) });
+    await refreshGate;
+    return route.fulfill({ json: dashboardStats(3) });
+  });
+
+  const diagnoseBody = sse([
+    ["observation", diagnosis],
+    ["retrieval", { chunks: [], insufficient: false }],
+    ["provider", { name: "test:model" }],
+    ["token", { text: "Send an Authorization header. " }],
+    [
+      "done",
+      {
+        run_id: "run-burst",
+        diagnosis: "Send an Authorization header.",
+        citations: [],
+        invalid_citations: [],
+        patch: {
+          set_headers: { Accept: "application/json" },
+          remove_headers: [],
+          set_body: null,
+          set_url: null,
+        },
+        provider: "test:model",
+      },
+    ],
+  ]);
+  await page.route("**/api/diagnose", async (route) => {
+    diagnoseCalls += 1;
+    await diagnoseGate;
+    return route.fulfill({
+      status: 200,
+      headers: { "content-type": "text/event-stream" },
+      body: diagnoseBody,
+    });
+  });
+
+  const askBody = sse([
+    ["provider", { name: "test:model" }],
+    ["token", { text: "Use an Idempotency-Key header." }],
+    [
+      "done",
+      {
+        answer: "Use an Idempotency-Key header.",
+        citations: [],
+        invalid_citations: [],
+        provider: "test:model",
+        insufficient: false,
+      },
+    ],
+  ]);
+  await page.route("**/api/ask", async (route) => {
+    askCalls += 1;
+    await askGate;
+    return route.fulfill({
+      status: 200,
+      headers: { "content-type": "text/event-stream" },
+      body: askBody,
+    });
+  });
+
+  const retestBody = JSON.stringify({
+    patched_request: {},
+    observation: {
+      request_id: "retest-burst",
+      status: 200,
+      headers: { "content-type": "application/json" },
+      body_preview: "{}",
+      latency_ms: 5,
+      error_type: null,
+      error_message: null,
+      redirect_location: null,
+    },
+    diff: {
+      status_before: 401,
+      status_after: 200,
+      latency_before_ms: 12,
+      latency_after_ms: 5,
+      body_changed: true,
+      verdict: "changed",
+    },
+  });
+  await page.route("**/api/retest", async (route) => {
+    retestCalls += 1;
+    await retestGate;
+    return route.fulfill({ contentType: "application/json", body: retestBody });
+  });
+
+  // Fire two clicks on the same element in one task, bypassing the browser's
+  // native disabled-button suppression -- the component must guard itself.
+  const doubleClick = (label: string) =>
+    page.evaluate((text) => {
+      const button = [...document.querySelectorAll("button")].find(
+        (candidate) => candidate.textContent?.trim() === text
+      );
+      if (!button) throw new Error(`button not found: ${text}`);
+      button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    }, label);
+
+  await page.goto("/");
+  await expect(page.getByText("Saved in run history")).toBeVisible();
+
+  await doubleClick("Refresh");
+  await page.waitForTimeout(250);
+  expect(analyticsCalls).toBe(2); // initial load + exactly one refresh
+  releaseRefresh();
+  await expect(page.getByText("Saved in run history")).toBeVisible();
+
+  await page.getByRole("tab", { name: "Diagnose", exact: true }).click();
+  await doubleClick("Run test");
+  await page.waitForTimeout(250);
+  expect(diagnoseCalls).toBe(1);
+  releaseDiagnose();
+  await expect(page.getByText("Send an Authorization header.")).toBeVisible();
+
+  const retest = page.getByRole("button", { name: "Apply fix and re-run" });
+  await expect(retest).toBeEnabled();
+  await doubleClick("Apply fix and re-run");
+  await page.waitForTimeout(250);
+  expect(retestCalls).toBe(1);
+  releaseRetest();
+  await expect(page.getByText(/Retest Verdict:\s*changed/)).toBeVisible();
+
+  await page.getByRole("tab", { name: "Ask API" }).click();
+  await page
+    .getByPlaceholder(/Ask any API question/)
+    .fill("How do I avoid duplicate POSTs?");
+  await doubleClick("Ask");
+  await page.waitForTimeout(250);
+  expect(askCalls).toBe(1);
+  releaseAsk();
+  await expect(page.getByText("Use an Idempotency-Key header.")).toBeVisible();
 });
 
 test("diagnose, fill redacted secret, and retest successfully", async ({ page }) => {
@@ -594,6 +874,190 @@ test("connections sidebar shows a connected Google account", async ({ page }) =>
   await expect(page.getByText("create_draft")).toBeVisible();
 });
 
+test("tool switches are scoped to the chat that turned them on", async ({ page }) => {
+  await mockGoogleConnected(page);
+
+  await page.goto("/");
+  await page.getByRole("tab", { name: "Ask API" }).click();
+
+  const calendarSwitch = page.getByRole("switch", {
+    name: "Enable Google Calendar",
+  });
+  // A fresh chat starts with Calendar off, whatever was on before.
+  await expect(calendarSwitch).toHaveAttribute("aria-checked", "false");
+
+  await calendarSwitch.click();
+  await expect(calendarSwitch).toHaveAttribute("aria-checked", "true");
+
+  // New chat → back to the defaults, so the choice did not leak.
+  await page.getByRole("button", { name: "New chat" }).first().click();
+  await expect(calendarSwitch).toHaveAttribute("aria-checked", "false");
+});
+
+test("restoring a chat brings back the tools it was using", async ({ page }) => {
+  await mockGoogleConnected(page);
+  // Seed the switches for a known session, then open a turn saved under it.
+  await page.addInitScript(() => {
+    try {
+      localStorage.setItem(
+        "apifix.ask.tools.chat-with-gmail",
+        JSON.stringify({
+          github: true,
+          sentry: true,
+          "google-calendar": false,
+          gmail: true,
+        })
+      );
+    } catch {
+      // Storage disabled — the assertion below will simply fail loudly.
+    }
+  });
+  await page.route("**/api/ask/history**", (route) =>
+    route.fulfill({
+      status: 200,
+      json: {
+        turns: [
+          {
+            turn_id: "turn-gmail",
+            created_at: new Date().toISOString(),
+            question: "Any invoice emails today?",
+            title: "Inbox check",
+            answer: "You have two invoices.",
+            provider: "test:model",
+            tool: "gmail_search",
+            tool_label: "gmail · newer_than:1d in:inbox",
+            citations: [],
+            session_id: "chat-with-gmail",
+          },
+        ],
+      },
+    })
+  );
+
+  await page.goto("/");
+  await page.getByRole("tab", { name: "Ask API" }).click();
+
+  const gmailSwitch = page.getByRole("switch", { name: "Enable Gmail" });
+  await expect(gmailSwitch).toHaveAttribute("aria-checked", "false");
+
+  await page.getByRole("button", { name: "Inbox check", exact: true }).click();
+  await expect(gmailSwitch).toHaveAttribute("aria-checked", "true");
+});
+
+test("a chat restored on another device gets its switches from the server", async ({
+  page,
+}) => {
+  await mockGoogleConnected(page);
+  await page.route("**/api/ask/history**", (route) =>
+    route.fulfill({
+      status: 200,
+      json: {
+        turns: [
+          {
+            turn_id: "turn-remote",
+            created_at: new Date().toISOString(),
+            question: "Any invoice emails today?",
+            title: "Inbox check",
+            answer: "You have two invoices.",
+            provider: "test:model",
+            tool: "gmail_search",
+            tool_label: "gmail · newer_than:1d in:inbox",
+            citations: [],
+            session_id: "chat-remote",
+          },
+        ],
+      },
+    })
+  );
+  // Nothing in localStorage for this chat: the server copy is the only source.
+  await page.route("**/api/ask/chats/*/tools", (route) =>
+    route.fulfill({
+      status: 200,
+      json: {
+        session_id: "chat-remote",
+        enabled_tools: ["github", "sentry", "gmail"],
+      },
+    })
+  );
+
+  await page.goto("/");
+  await page.getByRole("tab", { name: "Ask API" }).click();
+
+  const gmailSwitch = page.getByRole("switch", { name: "Enable Gmail" });
+  await expect(gmailSwitch).toHaveAttribute("aria-checked", "false");
+
+  await page.getByRole("button", { name: "Inbox check", exact: true }).click();
+  await expect(gmailSwitch).toHaveAttribute("aria-checked", "true");
+});
+
+test("turning a tool on is saved for that chat", async ({ page }) => {
+  await mockGoogleConnected(page);
+  const saved: Array<{ chatId: string; tools: string[] }> = [];
+
+  await page.route("**/api/ask/chats/*/tools", async (route) => {
+    const request = route.request();
+    const chatId = new URL(request.url()).pathname.split("/")[4];
+    let tools: string[] | null = null;
+    if (request.method() === "PUT") {
+      const body = request.postDataJSON() as { enabled_tools: string[] };
+      tools = body.enabled_tools;
+      saved.push({ chatId, tools });
+    }
+    await route.fulfill({
+      status: 200,
+      json: { session_id: chatId, enabled_tools: tools },
+    });
+  });
+
+  await page.goto("/");
+  await page.getByRole("tab", { name: "Ask API" }).click();
+  await page.getByRole("switch", { name: "Enable Gmail" }).click();
+
+  await expect.poll(() => saved.length).toBe(1);
+  expect(saved[0].tools).toContain("gmail");
+  expect(saved[0].tools).not.toContain("google-calendar");
+  // Saved against this chat's own session id, not a global key.
+  expect(saved[0].chatId).toMatch(/^[0-9a-f-]{36}$/);
+});
+
+test("a tool answer is badged as used and read-only", async ({ page }) => {
+  await mockNoConnections(page);
+  await page.route("**/api/ask", (route) =>
+    route.fulfill({
+      status: 200,
+      headers: {
+        "content-type": "text/event-stream",
+        "cache-control": "no-cache",
+      },
+      body: sse([
+        ["tool", { name: "dns", label: "dns · example.test", args: {}, via: "rule" }],
+        ["tool_result", { name: "dns", result: { host: "example.test" } }],
+        ["provider", { name: "test:model" }],
+        ["token", { text: "It resolves to 93.184.216.34." }],
+        [
+          "done",
+          {
+            answer: "It resolves to 93.184.216.34.",
+            citations: [],
+            provider: "test:model",
+            tool: "dns",
+            tool_label: "dns · example.test",
+          },
+        ],
+      ]),
+    })
+  );
+
+  await page.goto("/");
+  await page.getByRole("tab", { name: "Ask API" }).click();
+  await page
+    .getByPlaceholder(/Ask any API question/)
+    .fill("what does example.test resolve to?");
+  await page.getByRole("button", { name: "Ask", exact: true }).click();
+
+  await expect(page.getByText("Used DNS lookup, read-only")).toBeVisible();
+});
+
 test("connections sidebar shows a connected Sentry project", async ({ page }) => {
   await page.route("**/api/connections", (route) =>
     route.fulfill({
@@ -821,7 +1285,7 @@ test("Ask API legend badges are compact pills aligned with their text", async ({
   await expect(legend).toBeVisible();
 
   const badges = [
-    legend.getByText("⚡ Live tool", { exact: true }),
+    legend.getByText("⚡ Used a tool", { exact: true }),
     legend.getByText("📖 From the docs", { exact: true }),
     legend.getByText("⚠ Partial", { exact: true }),
   ];
@@ -855,6 +1319,8 @@ type HistoryTurn = {
   tool: string | null;
   tool_label: string | null;
   citations: unknown[];
+  /** Lets a restored chat bring back the tool switches it used. */
+  session_id?: string | null;
 };
 
 function daysAgo(days: number): string {
@@ -1085,6 +1551,8 @@ test("Ask sidebar is a focus-trapped drawer on narrow screens", async ({ page })
   await mockChatHistory(page);
 
   await page.goto("/");
+  // On a phone the tabs live in the sections menu.
+  await page.getByRole("button", { name: "Open sections menu" }).click();
   await page.getByRole("tab", { name: "Ask API" }).click();
 
   // Closed by default on a phone-sized viewport: off-screen and inert.
@@ -1116,4 +1584,51 @@ test("Ask sidebar is a focus-trapped drawer on narrow screens", async ({ page })
   await page.keyboard.press("Escape");
   await expect.poll(async () => (await drawer.boundingBox())?.x ?? 0).toBeLessThan(0);
   await expect(content).toHaveAttribute("inert", "");
+});
+
+test("a dark theme choice survives a reload and colours the whole shell", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+
+  // The Profile selector writes this key through lib/theme.ts.
+  await page.evaluate(() => localStorage.setItem("apifix.theme", "dark"));
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+
+  const colours = await page.evaluate(() => ({
+    body: getComputedStyle(document.body).backgroundColor,
+    header: getComputedStyle(document.querySelector("header")!).backgroundColor,
+    heading: getComputedStyle(document.querySelector("header h1")!).color,
+  }));
+  expect(colours.body).toBe("rgb(7, 13, 25)");
+  expect(colours.header).toBe("rgb(15, 23, 42)");
+  expect(colours.heading).toBe("rgb(248, 250, 252)");
+});
+
+test("the inline theme script paints dark before React loads", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("apifix.theme", "dark"));
+  // Abort the bundle: only the inline <head> script can set the theme now.
+  await page.route("**/assets/*.js", (route) => route.abort());
+
+  await page.goto("/");
+
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  const body = await page.evaluate(
+    () => getComputedStyle(document.body).backgroundColor
+  );
+  expect(body).toBe("rgb(7, 13, 25)");
+});
+
+test("system follows the OS theme while an explicit choice wins", async ({
+  page,
+}) => {
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.goto("/");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+
+  await page.evaluate(() => localStorage.setItem("apifix.theme", "light"));
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
 });

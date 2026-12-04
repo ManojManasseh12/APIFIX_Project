@@ -597,3 +597,123 @@ def test_gmail_results_read_like_a_sentence():
     )
     assert "Invoice" in text
     assert "billing@stripe.com" in text
+
+
+# ── Disconnect: revoke at Google, then delete locally ────────────────────────
+
+
+class _FakeRevokeResponse:
+    def __init__(self, status_code: int = 200, body: dict | None = None):
+        self.status_code = status_code
+        self._body = body if body is not None else {}
+
+    def json(self):
+        return self._body
+
+
+class _FakeRevokeClient:
+    """Stands in for httpx.AsyncClient only during the revoke call."""
+
+    def __init__(self, response=None, error: Exception | None = None):
+        self.response = response
+        self.error = error
+        self.posts: list[tuple[str, dict]] = []
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def post(self, url, data=None, **kwargs):
+        self.posts.append((url, data or {}))
+        if self.error:
+            raise self.error
+        return self.response
+
+
+async def _store_google_tokens() -> None:
+    await google.save_connection(
+        "user-1",
+        {
+            "access_token": "ya29.access",
+            "refresh_token": "1//refresh",
+            "expires_in": 3600,
+            "scope": " ".join(google.SCOPES),
+        },
+    )
+
+
+@pytest.mark.asyncio
+async def test_disconnect_revokes_the_refresh_token_then_deletes(monkeypatch):
+    configure(monkeypatch)
+    await _store_google_tokens()
+    client = _FakeRevokeClient(_FakeRevokeResponse(200))
+    monkeypatch.setattr(google.httpx, "AsyncClient", lambda **kwargs: client)
+
+    assert await google.disconnect("user-1") is True
+
+    assert client.posts == [
+        (
+            settings.google_oauth_revoke_url,
+            {"token": "1//refresh", "token_type_hint": "refresh_token"},
+        )
+    ]
+    assert await asyncio.to_thread(store.get, "user-1", "google") is None
+
+
+@pytest.mark.asyncio
+async def test_disconnect_treats_an_already_revoked_grant_as_done(monkeypatch):
+    """Google answers 400/invalid_token once the grant is gone — that is success."""
+    configure(monkeypatch)
+    await _store_google_tokens()
+    client = _FakeRevokeClient(
+        _FakeRevokeResponse(400, {"error": "invalid_token"})
+    )
+    monkeypatch.setattr(google.httpx, "AsyncClient", lambda **kwargs: client)
+
+    assert await google.disconnect("user-1") is True
+    assert await asyncio.to_thread(store.get, "user-1", "google") is None
+
+
+@pytest.mark.asyncio
+async def test_disconnect_keeps_the_row_when_google_is_unreachable(monkeypatch):
+    """Never orphan a live grant: if revoke fails, the record must survive so
+    the user can retry instead of leaving a token nobody can revoke."""
+    configure(monkeypatch)
+    await _store_google_tokens()
+    client = _FakeRevokeClient(error=httpx.ConnectError("boom"))
+    monkeypatch.setattr(google.httpx, "AsyncClient", lambda **kwargs: client)
+
+    with pytest.raises(google.GoogleError, match="unreachable"):
+        await google.disconnect("user-1")
+
+    record = await asyncio.to_thread(store.get, "user-1", "google")
+    assert record is not None
+    assert record["refresh_token"] == "1//refresh"
+
+
+@pytest.mark.asyncio
+async def test_disconnect_without_a_connection_makes_no_http_call(monkeypatch):
+    configure(monkeypatch)
+    client = _FakeRevokeClient(_FakeRevokeResponse(200))
+    monkeypatch.setattr(google.httpx, "AsyncClient", lambda **kwargs: client)
+
+    assert await google.disconnect("user-1") is False
+    assert client.posts == []
+
+
+def test_connections_endpoint_never_returns_tokens(monkeypatch):
+    import asyncio as asyncio_module
+
+    configure(monkeypatch)
+    asyncio_module.run(_store_google_tokens())
+
+    response = TestClient(app).get("/api/connections")
+    assert response.status_code == 200
+    body = response.text
+    assert "ya29.access" not in body
+    assert "1//refresh" not in body
+    google_payload = response.json()["google"]
+    assert "access_token" not in google_payload
+    assert "refresh_token" not in google_payload

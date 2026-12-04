@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { RunSummary } from "../types";
 import { authedFetch } from "../lib/api";
 
@@ -70,7 +70,7 @@ function Shimmer({
       className={`animate-pulse rounded bg-slate-200 ${className ?? ""}`}
       style={{
         backgroundImage:
-          "linear-gradient(90deg,#e2e8f0 25%,#f1f5f9 50%,#e2e8f0 75%)",
+          "linear-gradient(90deg,var(--skeleton-a) 25%,var(--skeleton-b) 50%,var(--skeleton-a) 75%)",
         backgroundSize: "200% 100%",
         animation: "shimmer 1.4s ease-in-out infinite",
         ...style,
@@ -167,16 +167,23 @@ function Kpi({
 
 export function Dashboard({
   onNavigateToDiagnose,
+  onRefresh,
   recentRuns = [],
   bundledChunks = null,
 }: {
   onNavigateToDiagnose: () => void;
+  /** Refetch the dashboard's parent-owned data (recent runs + KB stats). */
+  onRefresh?: () => void | Promise<void>;
   recentRuns?: RunSummary[];
   bundledChunks?: number | null;
 }) {
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [loading, setLoading] = useState(true);
+  const [externalLoading, setExternalLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // A ref, not state: two Refresh clicks in the same task must not fire two
+  // full refetches before React re-renders the disabled button.
+  const refreshingRef = useRef(false);
 
   const refreshStats = useCallback(async () => {
     setLoading(true);
@@ -199,12 +206,30 @@ export function Dashboard({
     void refreshStats();
   }, [refreshStats]);
 
+  // Refresh everything the dashboard shows, not just the analytics call.
+  // Keep the skeleton up until both the local stats and parent data settle.
+  const refreshAll = useCallback(async () => {
+    if (refreshingRef.current) return;
+    refreshingRef.current = true;
+    setExternalLoading(true);
+    try {
+      await Promise.all([refreshStats(), onRefresh?.()]);
+    } finally {
+      setExternalLoading(false);
+      refreshingRef.current = false;
+    }
+  }, [refreshStats, onRefresh]);
+
+  const busy = loading || externalLoading;
   const maxDailyRuns = Math.max(1, ...(stats?.daily_runs.map((day) => day.count) ?? []));
   const maxProviderRuns = Math.max(1, ...(stats?.provider_usage.map((item) => item.count) ?? []));
   const runs = recentRuns.slice(0, 5);
 
   return (
-    <div className="mx-auto max-w-[1550px] space-y-5">
+    <div
+      className="mx-auto max-w-[1550px] space-y-5"
+      aria-busy={busy}
+    >
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl font-black tracking-tight text-slate-900">
@@ -216,11 +241,11 @@ export function Dashboard({
         </div>
         <div className="flex gap-2">
           <button
-            onClick={() => void refreshStats()}
-            disabled={loading}
+            onClick={() => void refreshAll()}
+            disabled={busy}
             className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
           >
-            {loading ? "Refreshing…" : "Refresh"}
+            {busy ? "Refreshing…" : "Refresh"}
           </button>
           <button
             onClick={onNavigateToDiagnose}
@@ -241,7 +266,7 @@ export function Dashboard({
       )}
 
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-        {loading && !stats ? (
+        {busy ? (
           <>
             <KpiSkeleton />
             <KpiSkeleton />
@@ -283,7 +308,7 @@ export function Dashboard({
           <h2 className="mb-5 text-sm font-bold text-slate-800">
             Diagnoses per day
           </h2>
-          {stats?.daily_runs.length ? (
+          {!busy && stats?.daily_runs.length ? (
             <div className="flex h-48 items-end gap-3">
               {stats.daily_runs.map((day) => {
                 const label = new Date(`${day.date}T00:00:00`).toLocaleDateString(
@@ -311,7 +336,7 @@ export function Dashboard({
                 );
               })}
             </div>
-          ) : loading && !stats ? (
+          ) : busy ? (
             <ChartSkeleton />
           ) : (
             <p className="py-12 text-center text-sm text-slate-500">
@@ -324,7 +349,7 @@ export function Dashboard({
           <h2 className="mb-4 text-sm font-bold text-slate-800">
             Saved response statuses
           </h2>
-          {stats?.status_counts.length ? (
+          {!busy && stats?.status_counts.length ? (
             <div className="space-y-3">
               {stats.status_counts.map(({ status, count }) => {
                 const percent = stats.total_runs
@@ -356,7 +381,7 @@ export function Dashboard({
                 );
               })}
             </div>
-          ) : loading && !stats ? (
+          ) : busy ? (
             <BarRowSkeleton />
           ) : (
             <p className="py-8 text-center text-sm text-slate-500">
@@ -371,7 +396,7 @@ export function Dashboard({
           <h2 className="mb-4 text-sm font-bold text-slate-800">
             Model usage in saved diagnoses
           </h2>
-          {stats?.provider_usage.length ? (
+          {!busy && stats?.provider_usage.length ? (
             <div className="space-y-3">
               {stats.provider_usage.map(({ provider, count }) => (
                 <div key={provider}>
@@ -396,7 +421,7 @@ export function Dashboard({
                 </div>
               ))}
             </div>
-          ) : loading && !stats ? (
+          ) : busy ? (
             <BarRowSkeleton />
           ) : (
             <p className="py-8 text-center text-sm text-slate-500">
@@ -409,7 +434,7 @@ export function Dashboard({
           <h2 className="mb-4 text-sm font-bold text-slate-800">
             Most-tested endpoints
           </h2>
-          {stats?.endpoints.length ? (
+          {!busy && stats?.endpoints.length ? (
             <div className="space-y-3">
               {stats.endpoints.map((endpoint) => (
                 <div
@@ -435,7 +460,7 @@ export function Dashboard({
                 </div>
               ))}
             </div>
-          ) : loading && !stats ? (
+          ) : busy ? (
             <ListRowSkeleton rows={4} />
           ) : (
             <p className="py-8 text-center text-sm text-slate-500">
@@ -449,7 +474,7 @@ export function Dashboard({
         <h2 className="mb-4 text-sm font-bold text-slate-800">
           Recent diagnoses
         </h2>
-        {runs.length ? (
+        {!busy && runs.length ? (
           <div className="divide-y divide-slate-100">
             {runs.map((run) => {
               let path = run.url;
@@ -490,7 +515,7 @@ export function Dashboard({
               );
             })}
           </div>
-        ) : loading && recentRuns.length === 0 ? (
+        ) : busy ? (
           <ListRowSkeleton rows={3} />
         ) : (
           <p className="py-8 text-center text-sm text-slate-500">

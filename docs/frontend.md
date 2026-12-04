@@ -1,6 +1,6 @@
 # Frontend — components, state, contracts
 
-Stack: React 19 + TypeScript + Vite + Tailwind CSS 4. Entry `src/main.tsx`
+Stack: React 18 + TypeScript + Vite + Tailwind CSS 4. Entry `src/main.tsx`
 mounts `App.tsx`. All server access goes through `/api/*` (proxied to the
 FastAPI backend, see `vite.config.ts`).
 
@@ -44,11 +44,14 @@ include retest verification or request latency, so the dashboard does not claim
 those as analytics.
 
 ### Header.tsx
-Tabs (Diagnose / Ask API) + **status pills fetched live from
-`GET /api/health`**: runner (HTTPX async), search backend
-(`pgvector + BM25 hybrid (Supabase)` or the Chroma local variant), and the
+Tabs (Dashboard / Diagnose / Ask API) + a **system-status popover fetched live
+from `GET /api/health`**: runner (HTTPX async), search backend (Supabase
+pgvector + full-text, or the local Chroma + BM25 variant), diagnose engine,
 provider chain (`Groq → Gemini → Mistral → NVIDIA`) mirrored from
-`PROVIDER_ORDER`. Pills degrade to neutral labels if the backend is down.
+`PROVIDER_ORDER`, and the active history database. Each row has a green, amber
+or red dot, and the button itself changes to "System degraded", "Service not
+OK" or "Backend unreachable". On narrow screens the tabs move into a menu while
+the status stays a popover.
 
 ### Sidebar.tsx
 - **Collections**: "Bundled API docs — N chunks indexed" (live KB stats) and

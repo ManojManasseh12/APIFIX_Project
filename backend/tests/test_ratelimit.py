@@ -36,6 +36,14 @@ def _client() -> TestClient:
     def ask() -> dict:
         return {"ok": True}
 
+    @app.post("/api/retest")
+    def retest() -> dict:
+        return {"ok": True}
+
+    @app.post("/api/search")
+    def search() -> dict:
+        return {"ok": True}
+
     @app.get("/api/health")
     def health() -> dict:
         return {"ok": True}
@@ -58,6 +66,14 @@ def test_middleware_limits_expensive_path_per_identity(monkeypatch):
 
     # A different identity has its own bucket.
     assert client.post("/api/ask", headers=bob).status_code == 200
+
+    # Retest (outbound request) and search (embedding quota) are guarded too.
+    assert client.post("/api/retest", headers=alice).status_code == 200
+    assert client.post("/api/retest", headers=alice).status_code == 200
+    assert client.post("/api/retest", headers=alice).status_code == 429
+    assert client.post("/api/search", headers=alice).status_code == 200
+    assert client.post("/api/search", headers=alice).status_code == 200
+    assert client.post("/api/search", headers=alice).status_code == 429
 
     # Cheap endpoints are never limited.
     for _ in range(5):

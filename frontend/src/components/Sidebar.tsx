@@ -51,7 +51,7 @@ export function Sidebar({
             onClick={() => onSelectCollection("github")}
             className={`w-full text-left transition-all ${
               activeCollection === "github"
-                ? "rounded-xl border border-blue-200/80 bg-blue-50/80 p-3 shadow-2xs"
+                ? "rounded-xl border border-blue-200/80 bg-blue-50/80 p-3 shadow-2xs dark:border-blue-400/30 dark:bg-blue-500/15"
                 : "rounded-xl p-3 text-slate-700 hover:bg-slate-50"
             }`}
           >
@@ -76,7 +76,7 @@ export function Sidebar({
                       onClick={() => onSelectPreset(preset)}
                       className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors ${
                         isSelected
-                          ? "bg-amber-50 text-slate-900"
+                          ? "bg-amber-50 text-slate-900 dark:bg-amber-500/15"
                           : "text-slate-600 hover:bg-slate-50"
                       }`}
                     >
@@ -96,7 +96,7 @@ export function Sidebar({
             onClick={() => onSelectCollection("custom")}
             className={`w-full text-left transition-all ${
               activeCollection === "custom"
-                ? "rounded-xl border border-blue-200/80 bg-blue-50/80 p-3 shadow-2xs"
+                ? "rounded-xl border border-blue-200/80 bg-blue-50/80 p-3 shadow-2xs dark:border-blue-400/30 dark:bg-blue-500/15"
                 : "rounded-xl p-3 text-slate-700 hover:bg-slate-50"
             }`}
           >
@@ -128,7 +128,7 @@ export function Sidebar({
                       onClick={() => onSelectPreset(preset)}
                       className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors ${
                         isSelected
-                          ? "bg-amber-50 text-slate-900"
+                          ? "bg-amber-50 text-slate-900 dark:bg-amber-500/15"
                           : "text-slate-600 hover:bg-slate-50"
                       }`}
                     >
@@ -163,12 +163,12 @@ export function Sidebar({
               : (item as ScenarioPreset).path;
             const badgeTone =
               (status ?? 0) >= 500
-                ? "text-rose-700"
+                ? "text-rose-700 dark:text-rose-300"
                 : (status ?? 0) >= 400 && status !== 422
-                ? "text-rose-600"
+                ? "text-rose-600 dark:text-rose-400"
                 : status === 422
-                ? "text-amber-800"
-                : "text-emerald-600";
+                ? "text-amber-800 dark:text-amber-300"
+                : "text-emerald-600 dark:text-emerald-400";
 
             return (
               <div

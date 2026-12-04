@@ -117,7 +117,7 @@ export function ResponseViewer({
       )}
 
       {/* Response Body Box */}
-      <div className="mt-3 overflow-hidden rounded-xl border border-slate-200 bg-[#f8fafc] p-3.5 shadow-2xs">
+      <div className="mt-3 overflow-hidden rounded-xl border border-slate-200 bg-slate-50 p-3.5 shadow-2xs">
         <pre className="max-h-56 overflow-auto font-mono text-xs leading-relaxed text-slate-800">
           {observation.body_preview || "(empty response body)"}
         </pre>

@@ -11,7 +11,7 @@ from app.core.ratelimit import RateLimitMiddleware
 from app.ai.rag.embedding import embedding
 from app.ai.rag.retriever import close_retriever
 from app.connectors import github, sentry
-from app.db import ask_chats, pg, runs
+from app.db import ask_chats, ask_sessions, pg, runs
 from app.mcp import store as mcp_store
 from app.observability import shutdown_tracing
 from app.routes import (
@@ -45,6 +45,8 @@ async def lifespan(app: FastAPI):
     await runs.initialize_async()
     logger.info("Initializing Ask history (%s backend)...", backend)
     await ask_chats.initialize_async()
+    logger.info("Initializing per-chat Ask settings (%s backend)...", backend)
+    await ask_sessions.initialize_async()
     # MCP connections are optional: a table-creation failure must not stop
     # the app from starting (Google would simply report not configured).
     try:

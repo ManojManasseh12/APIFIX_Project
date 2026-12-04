@@ -91,6 +91,17 @@ create table if not exists ask_turns (
 alter table ask_turns add column if not exists user_id text;
 create index if not exists ask_turns_user_id_idx on ask_turns (user_id);
 
+-- Per-chat connector switches for Ask (one row per user + chat session).
+-- Also auto-created at startup; see app/db/ask_sessions.py.
+create table if not exists ask_sessions (
+  user_id text not null,
+  session_id text not null,
+  enabled_tools jsonb not null default '[]'::jsonb,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  primary key (user_id, session_id)
+);
+
 -- One row per signed-in user, mirrored from Supabase Auth by the backend
 -- (app/db/profiles.py) the first time each user's token is verified.
 -- Auth's own account data lives in the hidden auth.users schema; this

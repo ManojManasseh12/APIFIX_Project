@@ -113,6 +113,14 @@ export default function App() {
   const streamAbortRef = useRef<AbortController | null>(null);
   useEffect(() => () => streamAbortRef.current?.abort(), []);
 
+  // Re-entry guards for buttons that start expensive work. React state is
+  // applied after the event handler returns, so two clicks dispatched in the
+  // same task (real double-click, synthetic click, Enter + button) could both
+  // read the old `status`/`retesting` value and fire twice. A ref is updated
+  // synchronously, so the second call is dropped before it reaches the API.
+  const runTestInFlightRef = useRef(false);
+  const retestInFlightRef = useRef(false);
+
   // Load real run history for the sidebar; refresh after each diagnosis.
   const refreshRuns = async () => {
     try {
@@ -148,6 +156,9 @@ export default function App() {
 
   // Live Test Execution
   async function handleRunTest() {
+    if (runTestInFlightRef.current) return;
+    runTestInFlightRef.current = true;
+
     streamAbortRef.current?.abort();
     const controller = new AbortController();
     streamAbortRef.current = controller;
@@ -236,13 +247,16 @@ export default function App() {
       if (streamAbortRef.current === controller) {
         streamAbortRef.current = null;
       }
+      runTestInFlightRef.current = false;
     }
   }
 
   // Apply fix and re-run
   async function handleApplyFix(patchOverride?: Patch) {
+    if (retestInFlightRef.current) return;
     const activePatch = patchOverride ?? patch;
     if (!activePatch) return;
+    retestInFlightRef.current = true;
     setRetesting(true);
     setError(null);
 
@@ -277,6 +291,7 @@ export default function App() {
       setError(`Retest failed: ${String(err)}`);
     } finally {
       setRetesting(false);
+      retestInFlightRef.current = false;
     }
   }
 
@@ -500,6 +515,9 @@ export default function App() {
         {activeTab === "dashboard" ? (
           <Dashboard
             onNavigateToDiagnose={() => setActiveTab("diagnose")}
+            onRefresh={async () => {
+              await Promise.all([refreshRuns(), refreshKbStats()]);
+            }}
             recentRuns={recentRuns}
             bundledChunks={bundledChunks}
           />

@@ -47,7 +47,7 @@ End with exactly one fenced JSON block:
 ```
 """
 
-CITATION_RE = re.compile(r"\[([^\[\]\s]+)\]")
+CITATION_RE = re.compile(r"[\[【［]([^\[\]【】［］\s]+)[\]】］]")
 PATCH_RE = re.compile(r"```json\s*(\{.*?\})\s*```", re.S)
 
 ASK_SYSTEM_PROMPT = """You are APIFix AI's API Assistant, a patient senior engineer who answers API questions.

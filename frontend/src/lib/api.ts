@@ -1,5 +1,5 @@
 import { authHeaders } from "./supabase";
-import type { ConnectionsResponse } from "../types";
+import type { ChatToolsResponse, ConnectionsResponse } from "../types";
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/+$/, "");
 
@@ -63,5 +63,36 @@ export async function disconnectGoogle(): Promise<void> {
   const response = await authedFetch("/api/connections/google", { method: "DELETE" });
   if (!response.ok) {
     throw new Error(`Disconnect failed: ${response.status}`);
+  }
+}
+
+/** The tool switches saved for one chat (null when it was never configured). */
+export async function getChatTools(
+  sessionId: string
+): Promise<ChatToolsResponse> {
+  const response = await authedFetch(
+    `/api/ask/chats/${encodeURIComponent(sessionId)}/tools`
+  );
+  if (!response.ok) {
+    throw new Error(`Chat tools request failed: ${response.status}`);
+  }
+  return (await response.json()) as ChatToolsResponse;
+}
+
+/** Remember one chat's switches so they follow the conversation. */
+export async function saveChatTools(
+  sessionId: string,
+  enabledTools: string[]
+): Promise<void> {
+  const response = await authedFetch(
+    `/api/ask/chats/${encodeURIComponent(sessionId)}/tools`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled_tools: enabledTools }),
+    }
+  );
+  if (!response.ok) {
+    throw new Error(`Saving chat tools failed: ${response.status}`);
   }
 }

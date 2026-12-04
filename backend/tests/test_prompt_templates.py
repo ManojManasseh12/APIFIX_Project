@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 from app.ai.prompts import (
     ASK_CONTEXT_PROMPT,
+    CITATION_RE,
     DIAGNOSIS_CONTEXT_PROMPT,
     TOOL_RESULT_PROMPT,
     build_ask_context,
@@ -118,6 +119,23 @@ def test_json_braces_survive_template_rendering():
     # inner quotes, which is exactly what json.dumps does).
     prompt = build_tool_context("decode", {}, {"kind": "jwt", "raw": '{"sub":"1"}'})
     assert '{"kind": "jwt", "raw": "{\\"sub\\":\\"1\\"}"}' in prompt
+
+
+def test_citation_parser_accepts_half_and_full_width_brackets():
+    """Providers sometimes wrap chunk ids in CJK/full-width brackets.
+
+    A live Groq diagnosis cited 【KB-MDN-401】; the old parser only saw ASCII
+    square brackets and silently dropped every citation, so the UI lost its
+    SOURCES chips even though the answer was grounded.
+    """
+    text = "Evidence [KB-1], 【KB-2】 and ［KB-3］. Invalid [NOT-A-CHUNK]."
+
+    assert set(CITATION_RE.findall(text)) == {
+        "KB-1",
+        "KB-2",
+        "KB-3",
+        "NOT-A-CHUNK",
+    }
 
 
 def test_templates_are_langchain_prompt_templates():

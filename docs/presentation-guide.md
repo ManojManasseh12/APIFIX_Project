@@ -96,7 +96,7 @@ The differentiator vs Postman: Postman *executes* requests; it never
 | `components/DiagnosisViewer.tsx` | step pills, "served by" pill, `containsRedacted()` | "Steps light up Tested → Retrieved → Diagnosed → Verify. Provider pill streams live. Apply stays disabled while any `<REDACTED>` remains — secrets never leave this page except into the retest request." |
 | `components/Sidebar.tsx` | `relativeTime()` | "Live collections (bundled KB chunk count, imported files) + real run history, newest first." |
 | `components/AskPanel.tsx` | — | "Chat for API concepts, same retrieval, sources chips, 200-word cap, last-4-message context." |
-| `components/Header.tsx` | — | "Tabs + status pills from `/api/health`." |
+| `components/Header.tsx` | — | "Tabs + a live system-status popover from `/api/health` with green/amber/red states." |
 | `types.ts` | — | "Mirrors backend `models.py` — the two must stay in sync." |
 
 ## Knowledge base + eval (one paragraph)
@@ -169,10 +169,10 @@ The architecture diagram shows the **runtime system** — the components that
 *serve the user*: browser React app → FastAPI → {target API, Postgres, LLM
 providers}. Playwright is not part of that system. It is a **development-time
 test tool** that lives in `frontend/e2e/` and impersonates a browser to prove
-your React app works (the 4 e2e tests). It runs only when *you* run
+your React app works (the 31 e2e tests). It runs only when *you* run
 `npx playwright test e2e` — a reviewer using the app never touches it.
 
-Same category: pytest (80 backend tests) also doesn't appear in the
+Same category: pytest (308 backend tests) also doesn't appear in the
 architecture — test instruments don't ship with the architecture, they inspect
 it. If you want to show it visually, draw it **outside** all three boxes with a
 dashed arrow: `Playwright ┄┄▶ Browser app (test-time only)`.
@@ -181,8 +181,8 @@ dashed arrow: `Playwright ┄┄▶ Browser app (test-time only)`.
 
 | Fact | Value |
 |---|---|
-| Backend tests | 80 passing (`PYTHONPATH=backend .venv/bin/python -m pytest backend/tests -q`) |
-| E2E tests | 4 Playwright scenarios (`cd frontend && npx playwright test e2e`) |
+| Backend tests | 308 passing (`PYTHONPATH=backend .venv/bin/python -m pytest backend/tests -q`) |
+| E2E tests | 31 Playwright scenarios (`cd frontend && npx playwright test e2e`) |
 | KB chunks | 91 |
 | Eval set | 50 labelled questions; dev split Recall@5: hybrid 1.000, dense 0.971, keyword 0.614 |
 | Provider chain | Groq → Gemini → Mistral → NVIDIA, 20 s first-token timeout |

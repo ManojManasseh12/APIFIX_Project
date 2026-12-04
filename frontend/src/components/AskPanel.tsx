@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
-import { authedFetch, disconnectGoogle, getConnections, startGoogleConnect } from "../lib/api";
+import { authedFetch, disconnectGoogle, getChatTools, getConnections, saveChatTools, startGoogleConnect } from "../lib/api";
 import { streamAsk } from "../lib/sse";
 import { AskSidebar } from "./AskSidebar";
 import { AskActivityIndicator, LiveToolBadge } from "./AskActivity";
@@ -104,27 +104,65 @@ const TOOL_CARDS = [
   },
 ];
 
-function loadToolPrefs(): Record<string, boolean> {
-  // Gmail and Calendar are deliberately off for new users; the other
-  // connector groups follow their real backend connection state.
-  const defaults: Record<string, boolean> = {
-    github: true,
-    sentry: true,
-    "google-calendar": false,
-    gmail: false,
-  };
+/**
+ * Tool switches are scoped to one chat: Gmail and Calendar stay off for a
+ * new conversation, and restoring a chat restores the tools it used.
+ *
+ * Two copies exist on purpose. localStorage is the instant, offline-safe
+ * cache; the backend copy (ask_sessions) is what makes the choice follow the
+ * conversation to another device. The backend still re-checks the list on
+ * every /api/ask call, so a tampered value can never enable a tool the
+ * router is not allowed to use.
+ */
+const TOOL_DEFAULTS: Record<string, boolean> = {
+  github: true,
+  sentry: true,
+  "google-calendar": false,
+  gmail: false,
+};
+
+function toolPrefsKey(sessionId: string): string {
+  return `apifix.ask.tools.${sessionId}`;
+}
+
+/** The ids that are switched on, in a stable order. */
+function enabledIds(prefs: Record<string, boolean>): string[] {
+  return Object.keys(TOOL_DEFAULTS).filter((id) => prefs[id]);
+}
+
+/** Turn a saved id list back into the full switch map. */
+function prefsFromIds(ids: string[]): Record<string, boolean> {
+  const on = new Set(ids);
+  const prefs: Record<string, boolean> = {};
+  for (const id of Object.keys(TOOL_DEFAULTS)) prefs[id] = on.has(id);
+  return prefs;
+}
+
+function loadToolPrefs(sessionId: string): Record<string, boolean> {
+  const prefs: Record<string, boolean> = { ...TOOL_DEFAULTS };
   try {
-    const raw = localStorage.getItem("apifix.ask.tools");
-    if (!raw) return defaults;
+    const raw = localStorage.getItem(toolPrefsKey(sessionId));
+    if (!raw) return prefs;
     const parsed = JSON.parse(raw) as Record<string, unknown>;
-    if (!parsed || typeof parsed !== "object") return defaults;
+    if (!parsed || typeof parsed !== "object") return prefs;
     for (const [key, value] of Object.entries(parsed)) {
-      if (typeof value === "boolean" && key in defaults) defaults[key] = value;
+      if (typeof value === "boolean" && key in prefs) prefs[key] = value;
     }
   } catch {
     // Private mode / storage disabled — use the defaults.
   }
-  return defaults;
+  return prefs;
+}
+
+function saveToolPrefs(
+  sessionId: string,
+  prefs: Record<string, boolean>
+): void {
+  try {
+    localStorage.setItem(toolPrefsKey(sessionId), JSON.stringify(prefs));
+  } catch {
+    // Storage disabled — the switches still work for this visit.
+  }
 }
 
 export function AskPanel({
@@ -184,17 +222,29 @@ export function AskPanel({
   const [connections, setConnections] = useState<ConnectionsResponse | null>(null);
   const [connectionsError, setConnectionsError] = useState<string | null>(null);
   const [googleBusy, setGoogleBusy] = useState(false);
-  // Per-user connector switch state. The list is sent with every /api/ask
+  // One id per chat session so persisted turns and their tool settings can
+  // be grouped later. Declared before the tool state because that state is
+  // restored from this chat's saved switches.
+  const sessionRef = useRef<string>(crypto.randomUUID());
+  // Per-chat connector switches. The list is sent with every /api/ask
   // request and the backend refuses disabled connector tools.
-  const [toolPrefs, setToolPrefs] = useState<Record<string, boolean>>(loadToolPrefs);
+  const [toolPrefs, setToolPrefs] = useState<Record<string, boolean>>(() =>
+    loadToolPrefs(sessionRef.current)
+  );
   // Result of the OAuth round trip (?google=connected|error&message=…).
   const [connectNotice, setConnectNotice] = useState<
     { kind: "ok" | "error"; text: string } | null
   >(null);
   // Cancel the in-flight stream if the panel unmounts mid-answer.
   const streamAbortRef = useRef<AbortController | null>(null);
-  // One id per chat session so persisted turns can be grouped later.
-  const sessionRef = useRef<string>(crypto.randomUUID());
+  // Synchronous re-entry fence: `busy` state is only visible after React
+  // re-renders, so two sends in the same task (double Enter, synthetic
+  // click) would otherwise POST the same question twice.
+  const askBusyRef = useRef(false);
+  // Debounced server sync for tool switches, keyed by chat so a fast switch
+  // between chats never writes one chat's choice onto another.
+  const toolSaveTimer = useRef<number | null>(null);
+  const pendingToolSaves = useRef<Map<string, string[]>>(new Map());
 
   useEffect(() => {
     if (!stickToBottomRef.current) return;
@@ -310,14 +360,8 @@ export function AskPanel({
     }
   }, [connectionsOpen]);
 
-  // Remember the Tools & plugins switches as well.
-  useEffect(() => {
-    try {
-      localStorage.setItem("apifix.ask.tools", JSON.stringify(toolPrefs));
-    } catch {
-      // Storage disabled — switches still work for this visit.
-    }
-  }, [toolPrefs]);
+  // Send any queued switch change when the panel goes away.
+  useEffect(() => () => flushToolSaves(), []);
 
   // Ctrl/Cmd+K starts a new chat, like ChatGPT.
   useEffect(() => {
@@ -346,7 +390,7 @@ export function AskPanel({
    */
   async function runAsk(question: string, replaceIndex?: number) {
     const trimmed = question.trim();
-    if (!trimmed || busy) return;
+    if (!trimmed || busy || askBusyRef.current) return;
 
     stickToBottomRef.current = true;
     setActiveTurnId(null);
@@ -383,7 +427,7 @@ export function AskPanel({
    */
   async function submitEdit(index: number, text: string) {
     const trimmed = text.trim();
-    if (!trimmed || busy) return;
+    if (!trimmed || busy || askBusyRef.current) return;
 
     stickToBottomRef.current = true;
     setActiveTurnId(null);
@@ -415,6 +459,7 @@ export function AskPanel({
     streamAbortRef.current?.abort();
     const controller = new AbortController();
     streamAbortRef.current = controller;
+    askBusyRef.current = true;
 
     setError(null);
     setBusy(true);
@@ -523,6 +568,7 @@ export function AskPanel({
       // stream must not clear it.
       if (streamAbortRef.current === controller) {
         streamAbortRef.current = null;
+        askBusyRef.current = false;
         setBusy(false);
         setStreamingIndex(null);
         setActiveTool(null);
@@ -533,7 +579,7 @@ export function AskPanel({
   }
 
   function regenerate(index: number) {
-    if (busy) return;
+    if (busy || askBusyRef.current) return;
     const used = regenCounts[index] ?? 0;
     if (used >= 2) return;
     const question = messages[index - 1];
@@ -568,9 +614,11 @@ export function AskPanel({
   }
 
   function resetChat() {
-    if (busy) return;
+    if (busy || askBusyRef.current) return;
     stickToBottomRef.current = true;
     sessionRef.current = crypto.randomUUID();
+    // A new chat starts from the defaults: Gmail and Calendar off.
+    setToolPrefs(loadToolPrefs(sessionRef.current));
     setActiveTurnId(null);
     setMessages([]);
     setInput("");
@@ -588,9 +636,14 @@ export function AskPanel({
     inputRef.current?.focus();
   }
 
-  function restoreTurn(turn: AskTurnSummary) {
-    if (busy) return;
+  async function restoreTurn(turn: AskTurnSummary) {
+    if (busy || askBusyRef.current) return;
     stickToBottomRef.current = true;
+    // A follow-up belongs to the conversation that was opened, so switch the
+    // active session (and its tool switches) to the one that turn was saved
+    // under. Older turns without a session id start a fresh one.
+    sessionRef.current = turn.session_id || crypto.randomUUID();
+    setToolPrefs(loadToolPrefs(sessionRef.current));
     setActiveTurnId(turn.turn_id);
     setMessages([
       { role: "user", content: turn.question },
@@ -616,6 +669,42 @@ export function AskPanel({
     setLastTool(
       turn.tool ? { tool: turn.tool, label: turn.tool_label ?? null } : null
     );
+
+    // The server copy is the source of truth, so a chat restored on another
+    // device (no localStorage) still gets the switches it was using.
+    const chatId = sessionRef.current;
+    try {
+      const remote = await getChatTools(chatId);
+      if (sessionRef.current !== chatId || remote.enabled_tools === null) return;
+      const prefs = prefsFromIds(remote.enabled_tools);
+      setToolPrefs(prefs);
+      saveToolPrefs(chatId, prefs);
+    } catch {
+      // Offline or backend unavailable — the local copy stays in charge.
+    }
+  }
+
+  /** Write every queued switch change to the backend (debounced). */
+  function flushToolSaves() {
+    if (toolSaveTimer.current !== null) {
+      window.clearTimeout(toolSaveTimer.current);
+      toolSaveTimer.current = null;
+    }
+    const batch = Array.from(pendingToolSaves.current.entries());
+    pendingToolSaves.current.clear();
+    for (const [chatId, tools] of batch) {
+      void saveChatTools(chatId, tools).catch(() => {
+        // The browser copy is still correct; the next toggle retries the sync.
+      });
+    }
+  }
+
+  function scheduleToolSave(chatId: string, prefs: Record<string, boolean>) {
+    pendingToolSaves.current.set(chatId, enabledIds(prefs));
+    if (toolSaveTimer.current !== null) {
+      window.clearTimeout(toolSaveTimer.current);
+    }
+    toolSaveTimer.current = window.setTimeout(flushToolSaves, 300);
   }
 
   async function renameTurn(turnId: string, title: string) {
@@ -673,9 +762,14 @@ export function AskPanel({
           onRenameTurn={renameTurn}
           onDeleteTurn={deleteTurn}
           toolPrefs={toolPrefs}
-          onToggleTool={(id, enabled) =>
-            setToolPrefs((previous) => ({ ...previous, [id]: enabled }))
-          }
+          onToggleTool={(id, enabled) => {
+            const next = { ...toolPrefs, [id]: enabled };
+            setToolPrefs(next);
+            // Persist per chat: the browser copy is instant, the server copy
+            // is what follows the conversation to another device.
+            saveToolPrefs(sessionRef.current, next);
+            scheduleToolSave(sessionRef.current, next);
+          }}
           userEmail={userEmail}
           onSignOut={onSignOut}
         />
@@ -763,7 +857,7 @@ export function AskPanel({
                     title={card.question}
                     className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-left transition-colors hover:border-violet-300 hover:bg-violet-50 disabled:opacity-50"
                   >
-                    <span className="font-mono text-[11px] font-bold text-violet-700">
+                    <span className="font-mono text-[11px] font-bold text-violet-700 dark:text-violet-300">
                       {card.title}
                     </span>
                     <span className="mt-0.5 block text-[11px] leading-snug text-slate-600">
@@ -958,7 +1052,7 @@ export function AskPanel({
                             href={citation.source_url}
                             target="_blank"
                             rel="noreferrer"
-                            className="font-mono text-teal-700 underline decoration-teal-300 underline-offset-2"
+                            className="font-mono text-teal-700 underline decoration-teal-300 underline-offset-2 dark:text-teal-300"
                           >
                             {citation.chunk_id}
                           </a>{" "}
@@ -1078,11 +1172,12 @@ export function AskPanel({
           <h2 className="text-sm font-bold text-slate-900">How to read an answer</h2>
           <div className="mt-3 grid grid-cols-[7rem_1fr] items-start gap-x-3 gap-y-2.5">
             <span className="inline-flex h-6 w-fit items-center whitespace-nowrap rounded-full border border-violet-200 bg-violet-50 px-2 text-[10px] font-semibold text-violet-700">
-              ⚡ Live tool
+              ⚡ Used a tool
             </span>
             <p className="text-[11px] leading-snug text-slate-600">
-              A real function just ran (decoder, epoch, DNS, IP, clock). The
-              value is computed at answer time — fresh and exact.
+              A read-only function just ran (decoder, epoch, DNS, IP, clock, or
+              a connected app). The value is computed at answer time — fresh and
+              exact.
             </p>
             <span className="inline-flex h-6 w-fit items-center whitespace-nowrap rounded-full border border-teal-200 bg-teal-50 px-2 text-[10px] font-semibold text-teal-700">
               📖 From the docs
@@ -1131,10 +1226,10 @@ export function AskPanel({
             lastTool ? (
               <p className="mt-3 text-xs leading-relaxed text-slate-500">
                 This answer came from the live{" "}
-                <span className="font-semibold text-violet-700">{lastTool.tool}</span>{" "}
+                <span className="font-semibold text-violet-700 dark:text-violet-300">{lastTool.tool}</span>{" "}
                 tool{lastTool.label ? ` (${lastTool.label})` : ""} — it has no
-                documentation sources. The violet “Live tool” badge on the answer
-                shows which function produced it.
+                documentation sources. The violet “Used …” badge on the answer
+                names the tool that produced it.
               </p>
             ) : (
               <p className="mt-3 text-xs text-slate-500">
@@ -1152,7 +1247,7 @@ export function AskPanel({
                     href={source.source_url}
                     target="_blank"
                     rel="noreferrer"
-                    className="font-mono text-[11px] font-semibold text-teal-700 underline decoration-teal-300 underline-offset-2"
+                    className="font-mono text-[11px] font-semibold text-teal-700 underline decoration-teal-300 underline-offset-2 dark:text-teal-300"
                   >
                     {source.chunk_id}
                   </a>

@@ -62,9 +62,9 @@ export function EventTimeline({ entries }: { entries: TimelineEntry[] }) {
                 className={
                   "font-semibold " +
                   (entry.state === "error"
-                    ? "text-rose-700"
+                    ? "text-rose-700 dark:text-rose-300"
                     : entry.state === "warn"
-                      ? "text-amber-700"
+                      ? "text-amber-700 dark:text-amber-300"
                       : entry.state === "running"
                         ? "text-slate-900"
                         : "text-slate-600")

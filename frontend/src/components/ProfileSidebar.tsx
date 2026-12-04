@@ -1,5 +1,14 @@
 import { useEffect, useState } from "react";
+import type { User } from "@supabase/supabase-js";
 import { supabase } from "../lib/supabase";
+import { readThemeChoice, writeThemeChoice } from "../lib/theme";
+import type { ThemeChoice } from "../lib/theme";
+
+const THEME_OPTIONS: { id: ThemeChoice; label: string }[] = [
+  { id: "system", label: "System" },
+  { id: "light", label: "Light" },
+  { id: "dark", label: "Dark" },
+];
 
 type UserMeta = {
   email: string | null;
@@ -7,6 +16,15 @@ type UserMeta = {
   createdAt: string | null;
   lastSignInAt: string | null;
 };
+
+function metaFrom(u: User): UserMeta {
+  return {
+    email: u.email ?? null,
+    provider: (u.app_metadata?.provider as string | undefined) ?? "email",
+    createdAt: u.created_at ?? null,
+    lastSignInAt: u.last_sign_in_at ?? null,
+  };
+}
 
 function initialsOf(email: string | null): string {
   if (!email) return "??";
@@ -39,22 +57,39 @@ export function ProfileSidebar({
 }) {
   const [user, setUser] = useState<UserMeta | null>(null);
   const [signingOut, setSigningOut] = useState(false);
+  const [theme, setTheme] = useState<ThemeChoice>(() => readThemeChoice());
 
   useEffect(() => {
     if (!open || !supabase) return;
-    void supabase.auth.getUser().then(({ data }) => {
-      const u = data.user;
-      setUser(
-        u
-          ? {
-              email: u.email ?? null,
-              provider: (u.app_metadata?.provider as string | undefined) ?? "email",
-              createdAt: u.created_at ?? null,
-              lastSignInAt: u.last_sign_in_at ?? null,
-            }
-          : null
-      );
-    });
+    let cancelled = false;
+
+    // The session is already in local storage, so show real values on the
+    // first frame instead of flashing "—" while the auth server is contacted.
+    void supabase.auth
+      .getSession()
+      .then(({ data }) => {
+        if (cancelled || !data.session) return;
+        setUser(metaFrom(data.session.user));
+      })
+      .catch(() => {
+        // Storage unavailable — the network call below still fills it in.
+      });
+
+    // Then confirm against the auth server (this also refreshes the record).
+    void supabase.auth
+      .getUser()
+      .then(({ data, error }) => {
+        // On a network failure keep whatever the local session showed.
+        if (cancelled || error) return;
+        setUser(data.user ? metaFrom(data.user) : null);
+      })
+      .catch(() => {
+        // Offline: the cached identity above stays on screen.
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [open]);
 
   useEffect(() => {
@@ -97,7 +132,7 @@ export function ProfileSidebar({
 
         {/* Identity card */}
         <div className="flex flex-col items-center gap-3 border-b border-slate-200 px-5 py-6">
-          <div className="flex h-16 w-16 items-center justify-center rounded-full bg-gradient-to-br from-slate-900 to-slate-700 text-lg font-bold text-teal-300 shadow-md">
+          <div className="flex h-16 w-16 items-center justify-center rounded-full bg-gradient-to-br from-[#1e293b] to-[#0f172a] text-lg font-bold text-teal-300 shadow-md">
             {initialsOf(user?.email ?? null)}
           </div>
           <div className="text-center">
@@ -120,6 +155,44 @@ export function ProfileSidebar({
               )}
             </span>
           </div>
+        </div>
+
+        {/* Appearance */}
+        <div className="border-b border-slate-200 px-5 py-4">
+          <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+            Appearance
+          </p>
+          <div
+            role="radiogroup"
+            aria-label="Theme"
+            className="mt-2 grid grid-cols-3 gap-1 rounded-xl border border-slate-200 bg-slate-50 p-1"
+          >
+            {THEME_OPTIONS.map((option) => {
+              const active = theme === option.id;
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  onClick={() => {
+                    setTheme(option.id);
+                    writeThemeChoice(option.id);
+                  }}
+                  className={`rounded-lg px-2 py-1.5 text-[11px] font-semibold transition ${
+                    active
+                      ? "bg-teal-600 text-white shadow-xs"
+                      : "text-slate-500 hover:bg-slate-100 hover:text-slate-700"
+                  }`}
+                >
+                  {option.label}
+                </button>
+              );
+            })}
+          </div>
+          <p className="mt-1.5 text-[10px] text-slate-400">
+            System follows your device setting.
+          </p>
         </div>
 
         {/* Account details */}

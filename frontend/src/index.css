@@ -1,5 +1,65 @@
 @import "tailwindcss";
 
+/* Make `dark:` follow the theme selector (not just the OS preference), so
+   the Profile toggle controls accent variants as well as the palette. */
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+/* ── Theme tokens ────────────────────────────────────────────────────────
+   Tailwind v4 emits utilities as `var(--color-*)` references, so remapping
+   the neutral scale under [data-theme="dark"] recolours every slate/white
+   surface and text without a `dark:` variant on each class. Accent scales
+   (teal, rose, ...) are left alone: light tinted chips stay readable on a
+   dark card, and saturated buttons keep white text. */
+:root {
+  --skeleton-a: #e2e8f0;
+  --skeleton-b: #f1f5f9;
+}
+
+:root[data-theme="dark"] {
+  --skeleton-a: #1e293b;
+  --skeleton-b: #334155;
+
+  /* Inverted neutral ramp: 50 is the recessed surface, 900 is body text. */
+  --color-slate-50: #0b1220;
+  --color-slate-100: #162033;
+  --color-slate-200: #22304a;
+  --color-slate-300: #334155;
+  --color-slate-400: #8b9ab0;
+  --color-slate-500: #a3b1c6;
+  --color-slate-600: #cbd5e1;
+  --color-slate-700: #dbe3ee;
+  --color-slate-800: #e9eef6;
+  --color-slate-900: #f8fafc;
+  --color-slate-950: #ffffff;
+}
+
+/* White is the card surface; keep text-white/border-white actually white. */
+:root[data-theme="dark"] .bg-white,
+:root[data-theme="dark"] .focus\:bg-white:focus,
+:root[data-theme="dark"] .hover\:bg-white:hover {
+  background-color: #0f172a;
+}
+:root[data-theme="dark"] .bg-white\/90 {
+  background-color: rgb(15 23 42 / 0.9);
+}
+
+/* These utilities are used as dark brand surfaces, not as body text. */
+:root[data-theme="dark"] .bg-slate-900 {
+  background-color: #0b1220;
+}
+:root[data-theme="dark"] .bg-slate-950 {
+  background-color: #020617;
+}
+:root[data-theme="dark"] .bg-slate-900\/40 {
+  background-color: rgb(2 6 23 / 0.55);
+}
+:root[data-theme="dark"] .bg-slate-950\/30 {
+  background-color: rgb(2 6 23 / 0.55);
+}
+:root[data-theme="dark"] .hover\:bg-slate-800:hover {
+  background-color: #1e293b;
+}
+
 .app-shell {
 	background-color: #f7fafc;
 	background-image:
@@ -7,6 +67,12 @@
 		url("/api-workspace.svg");
 	background-position: center;
 	background-size: cover;
+}
+:root[data-theme="dark"] .app-shell {
+	background-color: #060b16;
+	background-image:
+		linear-gradient(rgba(6, 11, 22, 0.84), rgba(6, 11, 22, 0.94)),
+		url("/api-workspace.svg");
 }
 body {
   background-color: #F5F7FB;
@@ -16,6 +82,13 @@ body {
     radial-gradient(rgba(16, 24, 40, .07) 1px, transparent 1px);
   background-size: auto, auto, 24px 24px;
   background-attachment: fixed;
+}
+:root[data-theme="dark"] body {
+  background-color: #070d19;
+  background-image:
+    radial-gradient(60rem 30rem at 12% -10%, rgba(45, 212, 191, .10), transparent 60%),
+    radial-gradient(50rem 28rem at 92% -5%, rgba(59, 130, 246, .10), transparent 60%),
+    radial-gradient(rgba(148, 163, 184, .08) 1px, transparent 1px);
 }
 
 @keyframes fade-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
@@ -168,4 +241,33 @@ body {
   line-height: 1.4;
   text-decoration: none;
   white-space: nowrap;
+}
+
+/* ── Ask answers in dark mode ───────────────────────────────────────────── */
+:root[data-theme="dark"] .md-answer { color: #dbe3ee; }
+:root[data-theme="dark"] .md-answer strong,
+:root[data-theme="dark"] .md-answer h1,
+:root[data-theme="dark"] .md-answer h2,
+:root[data-theme="dark"] .md-answer h3,
+:root[data-theme="dark"] .md-answer h4,
+:root[data-theme="dark"] .md-answer h5,
+:root[data-theme="dark"] .md-answer h6 { color: #f8fafc; }
+:root[data-theme="dark"] .md-answer blockquote {
+  border-left-color: #334155;
+  color: #a3b1c6;
+}
+:root[data-theme="dark"] .md-answer hr { border-top-color: #22304a; }
+:root[data-theme="dark"] .md-answer .md-link { color: #5eead4; }
+:root[data-theme="dark"] .md-answer th,
+:root[data-theme="dark"] .md-answer td { border-color: #22304a; }
+:root[data-theme="dark"] .md-answer th { background: #162033; }
+:root[data-theme="dark"] .md-answer :not(pre) > code {
+  background: #162033;
+  border-color: #22304a;
+  color: #f1f5f9;
+}
+:root[data-theme="dark"] .md-answer .md-citation {
+  border-color: #115e59;
+  background: #042f2e;
+  color: #5eead4;
 }

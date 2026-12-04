@@ -192,9 +192,9 @@ The architecture shows the **runtime system** — components that *serve the
 user*: browser React app → FastAPI → {target API, Postgres, LLM providers}.
 
 Playwright is a **development-time test instrument** in `frontend/e2e/` that
-impersonates a browser to verify the React app (the 4 e2e tests). It runs only
+impersonates a browser to verify the React app (the 31 e2e tests). It runs only
 when invoked (`npx playwright test e2e`) and is never part of a user's
-request path — the same reason pytest (80 backend tests) is not in the
+request path — the same reason pytest (308 backend tests) is not in the
 diagram: test tools *inspect* the system, they do not *ship* in it.
 
 As a visual, place it outside the components with a dashed arrow:

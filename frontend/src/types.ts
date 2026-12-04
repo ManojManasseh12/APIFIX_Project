@@ -49,6 +49,8 @@ export type AskTurnSummary = {
   answer: string;
   /** Persisted chat title; falls back to the first question when null. */
   title?: string | null;
+  /** Session the turn belongs to; used to restore per-chat tool switches. */
+  session_id?: string | null;
   provider: string | null;
   tool: string | null;
   tool_label: string | null;
@@ -117,6 +119,13 @@ export type ConnectionsResponse = {
   github: GitHubConnection;
   google: GoogleConnection;
   sentry: SentryConnection;
+};
+
+/** Per-chat tool switches (GET/PUT /api/ask/chats/{id}/tools). */
+export type ChatToolsResponse = {
+  session_id: string;
+  /** null → this chat has never been configured; keep the local defaults. */
+  enabled_tools: string[] | null;
 };
 
 export type Patch = {

@@ -24,7 +24,17 @@ from starlette.responses import JSONResponse
 from app.core.config import settings
 
 LIMITED_PATHS = frozenset(
-    {"/api/ask", "/api/diagnose", "/api/ingest", "/api/test"}
+    {
+        "/api/ask",
+        "/api/diagnose",
+        "/api/ingest",
+        "/api/test",
+        # Retest makes a real outbound request to the target API, and search
+        # spends embedding quota in dense/hybrid mode. Both are reachable
+        # without going through the UI, so they get the same per-identity cap.
+        "/api/retest",
+        "/api/search",
+    }
 )
 
 

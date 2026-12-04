@@ -181,7 +181,7 @@ export function RequestBuilder({
               value={bodyString}
               onChange={(e) => handleBodyChange(e.target.value)}
               placeholder={'{\n  "body": "Steps to reproduce the crash"\n}'}
-              className="w-full resize-none bg-transparent font-mono text-xs text-slate-100 placeholder-slate-500 focus:outline-none"
+              className="w-full resize-none bg-transparent font-mono text-xs text-[#e2e8f0] placeholder-slate-500 focus:outline-none"
             />
           </div>
         )}
@@ -193,26 +193,26 @@ export function RequestBuilder({
               value={headersString}
               onChange={(e) => handleHeadersChange(e.target.value)}
               placeholder="Header-Name: value"
-              className="w-full resize-none bg-transparent font-mono text-xs text-slate-100 placeholder-slate-500 focus:outline-none"
+              className="w-full resize-none bg-transparent font-mono text-xs text-[#e2e8f0] placeholder-slate-500 focus:outline-none"
             />
           </div>
         )}
 
         {activeTab === "auth" && (
-          <div className="rounded-xl bg-[#0d1527] p-4 text-xs font-mono text-slate-200">
+          <div className="rounded-xl bg-[#0d1527] p-4 text-xs font-mono text-[#e2e8f0]">
             <label className="mb-2 block text-slate-400">Bearer Token:</label>
             <input
               type="text"
               value={bearerToken}
               onChange={(e) => handleAuthChange(e.target.value)}
               placeholder="ghp_xxx or token"
-              className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-slate-100 focus:border-blue-500 focus:outline-none"
+              className="w-full rounded-lg border border-[#334155] bg-slate-900 px-3 py-2 text-[#e2e8f0] focus:border-blue-500 focus:outline-none"
             />
           </div>
         )}
 
         {activeTab === "params" && (
-          <div className="rounded-xl bg-[#0d1527] p-4 text-xs font-mono text-slate-300">
+          <div className="rounded-xl bg-[#0d1527] p-4 text-xs font-mono text-[#cbd5e1]">
             <p className="text-slate-400">Query parameters are extracted from the URL query string.</p>
           </div>
         )}

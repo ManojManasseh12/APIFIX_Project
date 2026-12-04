@@ -53,6 +53,8 @@ def test_ask_history_roundtrip(monkeypatch, tmp_path):
     turns = ask_chats.list_turns(limit=10)
     assert [turn["turn_id"] for turn in turns] == ["turn-two", "turn-one"]  # newest first
     assert turns[1]["citations"][0]["chunk_id"] == "mdn:422"
+    # The Ask panel restores per-chat tool switches from this field.
+    assert turns[0]["session_id"] == "sess-1"
     assert turns[0]["tool"] == "time"
     # ISO timestamps so the frontend can render relative time on both backends.
     assert "T" in turns[0]["created_at"]
@@ -165,6 +167,51 @@ def test_default_title_trims_whitespace_and_long_questions():
     title = ask_chats.default_title(long)
     assert len(title) <= 80
     assert title.endswith("…")
+
+
+def test_legacy_table_gains_session_id_column(monkeypatch, tmp_path):
+    """A database created before per-chat sessions must migrate in place.
+
+    ``create table if not exists`` does nothing to an existing table, so the
+    startup path has to ALTER it before inserts/selects name session_id.
+    """
+    import sqlite3
+
+    monkeypatch.setattr(settings, "database_url", "")
+    monkeypatch.setattr(settings, "runs_db", tmp_path / "runs.sqlite3")
+
+    legacy = sqlite3.connect(tmp_path / "ask.sqlite3")
+    legacy.execute(
+        """
+        create table ask_turns (
+            turn_id text primary key,
+            created_at real,
+            question text,
+            answer text,
+            provider text,
+            tool text,
+            tool_label text,
+            citations text
+        )
+        """
+    )
+    legacy.commit()
+    legacy.close()
+
+    ask_chats.initialize()
+    ask_chats.save(
+        {
+            "turn_id": "old-db-turn",
+            "session_id": "sess-migrated",
+            "question": "still works?",
+            "answer": "yes",
+            "citations": [],
+        }
+    )
+
+    turns = ask_chats.list_turns()
+    assert turns[0]["session_id"] == "sess-migrated"
+    assert turns[0]["title"] == "still works?"
 
 
 def test_ask_history_never_raises_on_backend_failure(monkeypatch):

@@ -7,10 +7,31 @@
       name="description"
       content="APIFix AI — send a request, see the real response, and get the cause and fix grounded in your API's own documentation, with sources you can check."
     />
-    <meta name="theme-color" content="#020617" />
+    <meta name="theme-color" content="#f5f7fb" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <title>APIFix AI — Test your API. Know why it failed. Fix it.</title>
+    <script>
+      // Paint the saved theme before the first frame so reloading in dark
+      // mode never flashes white. Kept in sync with src/lib/theme.ts.
+      (function () {
+        try {
+          var choice = localStorage.getItem("apifix.theme") || "system";
+          var dark =
+            choice === "dark" ||
+            (choice !== "light" &&
+              window.matchMedia("(prefers-color-scheme: dark)").matches);
+          var theme = dark ? "dark" : "light";
+          var root = document.documentElement;
+          root.dataset.theme = theme;
+          root.style.colorScheme = theme;
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute("content", dark ? "#070d19" : "#f5f7fb");
+        } catch (error) {
+          // Storage blocked: leave the light default in place.
+        }
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

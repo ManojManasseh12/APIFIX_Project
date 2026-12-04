@@ -55,13 +55,20 @@ class AskRequest(BaseModel):
     history: list[AskMessage] = Field(default_factory=list, max_length=8)
     # Browser-side chat-session id; lets persisted turns be grouped per chat.
     session_id: str | None = Field(default=None, max_length=64)
-    # Connector groups the user switched on in Tools & plugins. None means
-    # "not supplied" (older clients keep the previous all-enabled behaviour).
+    # Connector groups this chat has switched on. None or [] means "none":
+    # connector tools are denied by default and only the always-on debug
+    # helpers still run. The backend enforces this, never the UI.
     enabled_tools: list[str] | None = Field(default=None, max_length=32)
 
 
 class AskRenameRequest(BaseModel):
     title: str = Field(min_length=1, max_length=120)
+
+
+class AskToolsRequest(BaseModel):
+    """The connector groups a chat has switched on (validated server-side)."""
+
+    enabled_tools: list[str] = Field(default_factory=list, max_length=32)
 
 
 class Chunk(BaseModel):

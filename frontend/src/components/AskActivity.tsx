@@ -133,6 +133,20 @@ export function AskActivityIndicator({
 }
 
 /** The badge above a finished answer that came from a live tool. */
+const HELPER_NAMES: Record<string, string> = {
+  time: "Time",
+  epoch: "Epoch converter",
+  decode: "JWT decoder",
+  dns: "DNS lookup",
+  ip: "IP lookup",
+};
+
+/** Short, human name for the "Used …" badge. */
+function badgeName(tool: string, label: string | null, app: McpApp | null): string {
+  if (app) return app.name;
+  return HELPER_NAMES[tool] ?? (label ? label.split(" · ")[0] : tool);
+}
+
 export function LiveToolBadge({
   tool,
   label,
@@ -160,7 +174,7 @@ export function LiveToolBadge({
         ) : (
           <span aria-hidden="true">⚡</span>
         )}
-        Live tool · {label || tool}
+        Used {badgeName(tool, label, activity?.app ?? null)}, read-only
       </span>
       <p className="mt-1 text-[10px] leading-snug text-violet-500">
         Computed now by a real function — not taken from the documentation.

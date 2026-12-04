@@ -486,7 +486,62 @@ async def status(user_id: str | None) -> dict[str, Any]:
     return info
 
 
+async def _revoke(token: str, hint: str) -> None:
+    """Ask Google to invalidate a grant. ``invalid_token`` means it is gone."""
+    try:
+        async with httpx.AsyncClient(timeout=_TIMEOUT, trust_env=False) as client_:
+            response = await client_.post(
+                settings.google_oauth_revoke_url,
+                data={"token": token, "token_type_hint": hint},
+            )
+    except httpx.HTTPError as exc:
+        raise GoogleError(
+            "Google is unreachable, so the grant was not revoked. Nothing was "
+            "deleted — try Disconnect again."
+        ) from exc
+
+    if response.status_code == 200:
+        return
+
+    # Google answers 400/invalid_token when the grant is already invalid;
+    # that is exactly the state Disconnect wants, so treat it as success.
+    try:
+        body = response.json()
+    except ValueError:
+        body = {}
+    if response.status_code == 400 and body.get("error") == "invalid_token":
+        return
+
+    raise GoogleError(
+        f"Google refused to revoke the grant (HTTP {response.status_code}). "
+        "Nothing was deleted — check the OAuth client configuration."
+    )
+
+
 async def disconnect(user_id: str) -> bool:
+    """Revoke the grant at Google, then delete the local encrypted record.
+
+    The row is only removed after Google confirms the revoke (or reports the
+    token was already invalid). On a network failure the record is kept, so a
+    live grant is never orphaned with no way left to revoke it.
+    """
+    try:
+        record = await asyncio.to_thread(store.get, user_id, PROVIDER)
+    except crypto.CryptoNotConfigured as exc:
+        raise GoogleNotConfigured(str(exc)) from exc
+    except Exception as exc:
+        raise GoogleError(
+            f"Could not read the stored Google connection ({type(exc).__name__})."
+        ) from exc
+
+    if record:
+        refresh_token = record.get("refresh_token")
+        token = refresh_token or record.get("access_token")
+        if token:
+            await _revoke(
+                str(token), "refresh_token" if refresh_token else "access_token"
+            )
+
     try:
         return await asyncio.to_thread(store.delete, user_id, PROVIDER)
     except Exception as exc:

@@ -27,17 +27,14 @@ It is deliberately a vertical slice, not a production service.
 - **Verify loop** — retest re-runs the patched request and shows a before/after diff; the "Verified ✓" pill appears only after a passing re-run.
 - **Ask API tab**: grounded, streaming Q&A for API concepts, doubts, and fixes.
 - **Question router with 7 real tools** — Ask first classifies the question (`app/ai/router.py`: fast rules → NVIDIA LLM for ambiguous → RAG default). API/docs questions go to RAG as always; tool questions hit live, keyless APIs or local computation: weather (Open-Meteo), currency conversion (Frankfurter/ECB), DNS lookup (dns.google), IP geolocation (ipwho.is), JWT/base64/URL decoder, unix-timestamp converter, and a world clock. Tool answers stream with a violet 🔧 chip naming the tool, and the raw tool facts survive even a total LLM outage.
-- **Live health pills** in the header (runner, retrieval backend, database, provider chain) fetched from `GET /api/health` — no hardcoded stack claims in the UI.
+- **Live system-status popover** in the header fetched from `GET /api/health` — runner, search backend, diagnose engine, provider chain and database, with green/amber/red states and no hardcoded stack claims in the UI.
 - React UI for request, observation, diagnosis, citations, retest diff, and API Q&A.
-- 50 evaluation request fixtures and an evidence map, with **4 Playwright e2e tests** for the browser app.
+- 50 evaluation request fixtures and an evidence map, with a **31-test Playwright e2e suite** for the browser app.
 
 ## How it works
 
-<<<<<<< HEAD
-=======
 ![The request journey — from user input to a verified fix](docs/assets/request-journey.svg)
 
->>>>>>> feature/cloud-llm-parity
 ```
             ┌───────────────────────────────────────────────┐
             │            Browser (React + Vite)             │
@@ -64,8 +61,6 @@ One run flows like this:
 3. **Diagnose** — the LLM sees only the observation plus retrieved evidence and streams an answer where every claim cites a chunk ID; the UI shows which provider served it.
 4. **Fix** — a JSON patch is extracted and shown editable; redacted secrets are filled in locally, only for the re-run.
 5. **Verify** — the patched request is re-executed and diffed (status/latency before → after); the Verified pill appears only after a passing re-run. The run is saved to history either way.
-<<<<<<< HEAD
-=======
 
 ## Backend — the full process
 
@@ -125,7 +120,7 @@ Everything below is one request's journey through `backend/app`, with the real f
 
 ## Frontend — the full process
 
-React 19 + TypeScript + Vite + Tailwind. All server access flows through `/api/*` proxied to :8000 (`vite.config.ts`).
+React 18 + TypeScript + Vite + Tailwind. All server access flows through `/api/*` proxied to :8000 (`vite.config.ts`).
 
 ### State hub (`App.tsx`)
 
@@ -149,7 +144,7 @@ One owner for every top-level state: `spec` (the request), `observation`, stream
 
 | Component | Process |
 |---|---|
-| `Header.tsx` | Tabs + **status pills** fetched live from `/api/health` (runner, retrieval backend, provider chain) — degrades to neutral labels if the backend is down |
+| `Header.tsx` | Tabs (Dashboard / Diagnose / Ask API) + a **system-status popover** fetched live from `/api/health` (runner, search, engine, providers, database) with green/amber/red states; on narrow screens the tabs move into a menu while status stays a popover |
 | `Sidebar.tsx` | Collections (bundled KB chunk count from `/api/kb/stats`, imported files from `/api/files`), **Recent Tests** from `/api/runs` with relative timestamps, OpenAPI import with "Uploading & indexing..." state |
 | `RequestBuilder.tsx` | Method/URL/body/headers/auth/params; auto-strips a pasted `GET https://…` verb; empty question with a **status-aware placeholder** |
 | `ResponseViewer.tsx` | Real observation card; detects SSRF-blocked hosts and offers the validated "Allow host" button; honest footer labels sample vs live data |
@@ -159,7 +154,6 @@ One owner for every top-level state: `spec` (the request), `observation`, stream
 ### Import process (frontend side)
 
 Upload → `/api/upload` → `/api/ingest` → parse the spec JSON → up to **8 endpoint presets** (base URL from `servers[0]`, path params filled with "1") → first preset selected → KB stats refreshed. Imported endpoints then behave like bundled ones, citable in diagnoses and Ask.
->>>>>>> feature/cloud-llm-parity
 
 ## Retrieval evaluation
 
@@ -242,14 +236,8 @@ If `python3 -m venv` fails with `ensurepip is not available`, install the
 
 ### 2. Build the local retrieval index
 
-<<<<<<< HEAD
-Embeddings use Google's `gemini-embedding-001` (768 dimensions), the same model
-family as `cloud_llm`, so `GEMINI_API_KEY` must be set in `.env` (see step 6)
-=======
 Embeddings use Google's `gemini-embedding-001` (768 dimensions), so
-`GEMINI_API_KEY` must be set in `.env` (see step 6)
->>>>>>> feature/cloud-llm-parity
-before building the index. This works without Supabase:
+`GEMINI_API_KEY` must be set in `.env` (see step 6) before building the index. This works without Supabase:
 
 ```bash
 python backend/scripts/build_local_index.py
@@ -288,12 +276,8 @@ file.
 
 ### 2b. Batch ingestion
 
-<<<<<<< HEAD
-Ingestion follows the same shape as `cloud_llm`: files are processed in batches
-=======
-Ingestion is bounded and throttled: files are processed in batches
->>>>>>> feature/cloud-llm-parity
-of `BATCH_FILE_SIZE` (default 10), up to `BATCH_MAX_CONCURRENCY` (default 4)
+Ingestion is bounded and throttled: files are processed in batches of
+`BATCH_FILE_SIZE` (default 10), up to `BATCH_MAX_CONCURRENCY` (default 4)
 files are prepared at once, duplicate files in the same batch are skipped, and
 chunks are embedded in requests capped at `EMBED_MAX_CHUNKS_PER_REQUEST`
 (default 64) and `EMBED_MAX_TOKENS_PER_REQUEST` (default 8,000). Gemini requests
@@ -466,7 +450,7 @@ or `DATABASE_URL` in Vercel; `VITE_*` variables are included in browser code.
 
 ### 4. Verify the deployment
 
-Open the Vercel site, check the header health pills, and run a test against a
+Open the Vercel site, check the header system-status popover, and run a test against a
 host listed in `ALLOWED_HOSTS`. `/api/health` should return JSON from Render,
 not a Vercel 404 or a CORS error. The first knowledge-base request may seed the
 bundled documents and call Gemini embeddings.
@@ -583,7 +567,7 @@ From the repository root:
 PYTHONPATH=backend pytest backend/tests -q
 ```
 
-254 tests across unit, route, retrieval, security, and seed coverage. The suite
+308 tests across unit, route, retrieval, security, seed, MCP and Ask-session coverage. The suite
 includes `test_api_httpx.py`, which drives
 the real FastAPI app through `httpx.ASGITransport` and starts the mock API on a
 random port to exercise `/api/test`, `/api/retest`, upload → ingest → search →

@@ -21,6 +21,7 @@ from typing import Literal
 
 import httpx
 
+from app.ai.tool_groups import tool_group
 from app.observability import traced
 
 Route = Literal[
@@ -296,6 +297,10 @@ class RouteDecision:
     route: Route
     via: str  # "rule" or "nvidia"
     args: dict = field(default_factory=dict)
+    # Set when the question clearly wanted a connector group that this chat
+    # switched off. ``route`` is then "rag" so the tool can never execute,
+    # while Ask can still explain *why* and name the right switch.
+    blocked_tool: str | None = None
 
 
 def extract_city(question: str) -> str | None:
@@ -844,8 +849,28 @@ def _nvidia_args(route: str, question: str) -> dict:
 
 
 @traced("router", run_type="chain")
-async def route_question(question: str) -> RouteDecision:
-    """Decide where a question goes. Never raises; never blocks long."""
+async def route_question(
+    question: str, enabled_groups: set[str] | None = None
+) -> RouteDecision:
+    """Decide where a question goes. Never raises; never blocks long.
+
+    ``enabled_groups`` is the set of connector groups this chat has switched
+    on. When it is supplied, a tool from any other group is never returned:
+    the decision becomes "rag" with ``blocked_tool`` set, so the caller can
+    name the switch to turn on instead of running the tool.
+    """
+    decision = await _classify_question(question)
+    if enabled_groups is None or not decision.route.startswith("tool:"):
+        return decision
+    tool_name = decision.route.split(":", 1)[1]
+    group = tool_group(tool_name, decision.args)
+    if group is None or group in enabled_groups:
+        return decision
+    return RouteDecision(route="rag", via=decision.via, args={}, blocked_tool=group)
+
+
+async def _classify_question(question: str) -> RouteDecision:
+    """Raw classification, before the per-chat tool switches are applied."""
     # Order matters: specific tool intents first, generic API words last.
     if _DECODE_MARKERS.search(question):
         return RouteDecision(

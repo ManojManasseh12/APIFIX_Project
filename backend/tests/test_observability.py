@@ -124,7 +124,12 @@ def test_sanitize_handles_pydantic_and_plain_objects():
     plain = sanitize_for_trace(
         RouteDecision(route="rag", via="rule", args={"city": "Tokyo"})
     )
-    assert plain == {"route": "rag", "via": "rule", "args": {"city": "Tokyo"}}
+    assert plain == {
+        "route": "rag",
+        "via": "rule",
+        "args": {"city": "Tokyo"},
+        "blocked_tool": None,
+    }
 
 
 def test_sanitize_url_redacts_query_secrets():

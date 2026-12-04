@@ -529,7 +529,7 @@ export function AskSidebar({
                         <button
                           type="button"
                           onClick={() => openApp(app.id)}
-                          className="flex w-full items-center gap-2.5 rounded-xl border border-emerald-100 bg-emerald-50/50 px-2 py-2 text-left transition-colors hover:bg-emerald-50"
+                          className="flex w-full items-center gap-2.5 rounded-xl border border-emerald-100 bg-emerald-50/50 px-2 py-2 text-left transition-colors hover:bg-emerald-50 dark:border-emerald-400/20 dark:bg-emerald-500/10 dark:hover:bg-emerald-500/15"
                         >
                           <AppIcon app={app} size="sm" />
                           <span className="min-w-0 flex-1">
@@ -791,7 +791,7 @@ export function AskSidebar({
                                       setConfirmId(turn.turn_id);
                                       setMenuFor(null);
                                     }}
-                                    className="flex w-full items-center px-2.5 py-1.5 text-left text-[11px] text-rose-700 hover:bg-rose-50 focus:bg-rose-50 focus:outline-none"
+                                    className="flex w-full items-center px-2.5 py-1.5 text-left text-[11px] text-rose-700 hover:bg-rose-50 focus:bg-rose-50 focus:outline-none dark:text-rose-300 dark:hover:bg-rose-500/10 dark:focus:bg-rose-500/10"
                                   >
                                     Delete
                                   </button>
@@ -850,7 +850,7 @@ export function AskSidebar({
                   <button
                     type="button"
                     onClick={() => setView("manage")}
-                    className="text-[10px] font-semibold text-teal-700 transition hover:text-teal-900"
+                    className="text-[10px] font-semibold text-teal-700 transition hover:text-teal-900 dark:text-teal-300 dark:hover:text-teal-200"
                   >
                     Manage
                   </button>
@@ -905,9 +905,9 @@ export function AskSidebar({
 
                 {google?.connected && (
                   <p className="mt-1 px-1.5 text-[10px] leading-snug text-slate-500">
-                    Calendar and Gmail are off by default. When switched on, your
-                    question and the matching events or mail are sent to the
-                    configured LLM provider to write the answer.
+                    Calendar and Gmail are off by default for each new chat. When
+                    switched on, your question and the matching events or mail
+                    are sent to the configured LLM provider to write the answer.
                   </p>
                 )}
               </div>
@@ -1022,7 +1022,7 @@ export function AskSidebar({
                   aria-current={active ? "page" : undefined}
                   title={title}
                   className={`flex h-7 w-7 items-center justify-center rounded-lg transition ${
-                    active ? "bg-teal-50 ring-1 ring-teal-200" : "hover:bg-slate-100"
+                    active ? "bg-teal-50 ring-1 ring-teal-200 dark:bg-teal-500/15 dark:ring-teal-400/30" : "hover:bg-slate-100"
                   }`}
                 >
                   <span
@@ -1421,7 +1421,7 @@ function AppDetail({
             >
               {isGoogle ? "Reconnect with Google" : isSentry ? "Check Sentry settings" : "Reconnect needed"}
             </button>
-            <p className="mt-1.5 text-[10px] leading-snug text-amber-700">
+            <p className="mt-1.5 text-[10px] leading-snug text-amber-700 dark:text-amber-300">
               {providerError}
             </p>
           </>

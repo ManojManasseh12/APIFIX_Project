@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from app.core.config import settings
+from app.db import pg
 from app.mcp import crypto
 
 _PG_TABLE = """
@@ -71,9 +72,8 @@ def _ensure_pg() -> None:
     global _pg_ready
     if _pg_ready:
         return
-    import psycopg
-
-    with psycopg.connect(settings.database_url, autocommit=True) as connection:
+    # Shared, validated pool instead of a fresh TLS connection per query.
+    with pg.connection() as connection:
         connection.execute(_PG_TABLE)
     _pg_ready = True
 
@@ -100,10 +100,8 @@ def save(record: dict[str, Any]) -> None:
     now = datetime.now(timezone.utc)
 
     if uses_supabase():
-        import psycopg
-
         _ensure_pg()
-        with psycopg.connect(settings.database_url, autocommit=True) as conn:
+        with pg.connection() as conn:
             conn.execute(
                 """
                 insert into mcp_connections (
@@ -179,10 +177,8 @@ def save(record: dict[str, Any]) -> None:
 def get(user_id: str, provider: str) -> dict[str, Any] | None:
     """One connection with decrypted tokens, or None."""
     if uses_supabase():
-        import psycopg
-
         _ensure_pg()
-        with psycopg.connect(settings.database_url, autocommit=True) as conn:
+        with pg.connection() as conn:
             row = conn.execute(
                 """
                 select user_id, provider, account_email, scopes,
@@ -226,10 +222,8 @@ def get(user_id: str, provider: str) -> dict[str, Any] | None:
 def delete(user_id: str, provider: str) -> bool:
     """Remove a user's connection. True when a row was deleted."""
     if uses_supabase():
-        import psycopg
-
         _ensure_pg()
-        with psycopg.connect(settings.database_url, autocommit=True) as conn:
+        with pg.connection() as conn:
             result = conn.execute(
                 "delete from mcp_connections where user_id = %s and provider = %s",
                 (user_id, provider),

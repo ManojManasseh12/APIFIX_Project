@@ -114,7 +114,7 @@ export function Landing({ onLogin }: { onLogin: () => void }) {
             <button
               type="button"
               onClick={onLogin}
-              className="rounded-lg bg-slate-950 px-4 py-2 text-xs font-semibold text-white transition hover:bg-slate-800"
+              className="rounded-lg bg-[#020617] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#1e293b] dark:bg-teal-600 dark:hover:bg-teal-700"
             >
               Login / Sign up
             </button>
@@ -141,7 +141,7 @@ export function Landing({ onLogin }: { onLogin: () => void }) {
               <button
                 type="button"
                 onClick={onLogin}
-                className="flex items-center gap-2 rounded-lg bg-slate-950 px-5 py-3 text-sm font-semibold text-white transition hover:bg-slate-800"
+                className="flex items-center gap-2 rounded-lg bg-[#020617] px-5 py-3 text-sm font-semibold text-white transition hover:bg-[#1e293b] dark:bg-teal-600 dark:hover:bg-teal-700"
               >
                 <GoogleG />
                 Get started — Login / Sign up
@@ -168,7 +168,7 @@ export function Landing({ onLogin }: { onLogin: () => void }) {
                 422
               </span>
             </div>
-            <pre className="mt-3 overflow-x-auto rounded-xl bg-slate-900 p-3.5 text-[11px] leading-relaxed text-slate-100">
+            <pre className="mt-3 overflow-x-auto rounded-xl bg-slate-900 p-3.5 text-[11px] leading-relaxed text-[#e2e8f0]">
 {`{
   "errors": [
     { "code": "missing_field", "field": "title" }
@@ -179,7 +179,7 @@ export function Landing({ onLogin }: { onLogin: () => void }) {
               <p className="text-xs font-bold text-slate-900">
                 Diagnosis: the required <code className="rounded bg-slate-100 px-1">title</code> field is missing. Add it and re-run.
               </p>
-              <p className="mt-1.5 text-[11px] text-teal-700">Source: gh-issues-create · chunk citation you can open</p>
+              <p className="mt-1.5 text-[11px] text-teal-700 dark:text-teal-300">Source: gh-issues-create · chunk citation you can open</p>
             </div>
             <p className="mt-3 text-center text-[10px] font-medium uppercase tracking-wide text-slate-400">
               Example with sample data — your runs use real requests

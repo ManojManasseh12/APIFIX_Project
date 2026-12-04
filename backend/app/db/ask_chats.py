@@ -88,6 +88,11 @@ def _ensure_pg_table() -> None:
             "alter table ask_turns add column if not exists user_id text"
         )
         connection.execute("alter table ask_turns add column if not exists title text")
+        # Older deployments predate per-chat grouping; add the column instead
+        # of failing every insert/select that now names it.
+        connection.execute(
+            "alter table ask_turns add column if not exists session_id text"
+        )
     _pg_ready = True
 
 
@@ -102,6 +107,8 @@ def _ensure_sqlite_columns() -> None:
             connection.execute("alter table ask_turns add column user_id text")
         if "title" not in names:
             connection.execute("alter table ask_turns add column title text")
+        if "session_id" not in names:
+            connection.execute("alter table ask_turns add column session_id text")
 
 
 def _user_filter(user_id: str | None) -> str:
@@ -239,7 +246,7 @@ def list_turns(limit: int = 10, user_id: str | None = None) -> list[dict[str, An
             with pg.connection() as conn:
                 rows = conn.execute(
                     f"""
-                    select turn_id, created_at, question, answer, provider, tool, tool_label, citations, title
+                    select turn_id, created_at, question, answer, provider, tool, tool_label, citations, title, session_id
                     from ask_turns {where} order by created_at desc limit %s
                     """,
                     ((user_id, limit) if user_id else (limit,)),
@@ -252,7 +259,7 @@ def list_turns(limit: int = 10, user_id: str | None = None) -> list[dict[str, An
             with _get_sqlite_connection() as conn:
                 rows = conn.execute(
                     f"""
-                    select turn_id, created_at, question, answer, provider, tool, tool_label, citations, title
+                    select turn_id, created_at, question, answer, provider, tool, tool_label, citations, title, session_id
                     from ask_turns {_user_filter(user_id)} order by created_at desc limit ?
                     """,
                     ((user_id, limit) if user_id else (limit,)),
@@ -276,6 +283,8 @@ def list_turns(limit: int = 10, user_id: str | None = None) -> list[dict[str, An
                 "tool_label": row[6],
                 "citations": _parse_citations(row[7]),
                 "title": row[8] or default_title(row[2]),
+                # Lets the Ask panel keep per-chat tool settings across reloads.
+                "session_id": row[9],
             }
             for index, row in enumerate(rows)
         ]

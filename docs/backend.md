@@ -142,7 +142,7 @@ with SQLite for offline runs.
 
 | Route | Endpoint(s) | Purpose |
 |---|---|---|
-| `health.py` | GET /api/health | real stack facts (runner, retrieval backend, diagnose engine, database, provider families) → frontend status pills |
+| `health.py` | GET /api/health | real stack facts (runner, retrieval backend, diagnose engine, database, provider families) → frontend system-status popover |
 | `test.py` | POST /api/test | bare observation without AI |
 | `diagnose.py` | POST /api/diagnose | the SSE lifecycle: observe → retrieve → stream → patch → save (legacy, or the LangGraph flow when `USE_LANGGRAPH_DIAGNOSE=true`) |
 | `retest.py` | POST /api/retest | apply patch (redaction-aware) and diff |

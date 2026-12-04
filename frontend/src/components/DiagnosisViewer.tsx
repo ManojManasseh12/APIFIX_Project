@@ -266,10 +266,10 @@ export function DiagnosisViewer({
                   onChange={(event) => setPatchDraft(event.target.value)}
                   spellCheck={false}
                   rows={10}
-                  className="w-full resize-y bg-transparent font-mono text-xs leading-relaxed text-slate-100 outline-none"
+                  className="w-full resize-y bg-transparent font-mono text-xs leading-relaxed text-[#e2e8f0] outline-none"
                 />
               ) : (
-                <pre className="max-h-48 overflow-auto font-mono text-xs leading-relaxed text-slate-100">
+                <pre className="max-h-48 overflow-auto font-mono text-xs leading-relaxed text-[#e2e8f0]">
                   {patchDraft || suggestedFix || JSON.stringify(patch, null, 2)}
                 </pre>
               )}
@@ -331,7 +331,7 @@ export function DiagnosisViewer({
                   href={source.url || "#"}
                   target={source.url ? "_blank" : undefined}
                   rel="noreferrer"
-                  className="block rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 font-mono text-xs text-blue-600 shadow-2xs transition-colors hover:border-blue-300 hover:bg-blue-50/40"
+                  className="block rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 font-mono text-xs text-blue-600 shadow-2xs transition-colors hover:border-blue-300 hover:bg-blue-50/40 dark:text-blue-300 dark:hover:border-blue-400/40 dark:hover:bg-blue-500/10"
                 >
                   {source.label}
                 </a>
@@ -342,11 +342,11 @@ export function DiagnosisViewer({
 
         {/* RETEST DIFF (if verified) */}
         {retestResult && (
-          <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 text-xs">
-            <div className="font-bold text-emerald-900">Retest Verdict: {retestResult.diff.verdict}</div>
+          <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 text-xs dark:border-emerald-400/30 dark:bg-emerald-500/10">
+            <div className="font-bold text-emerald-900 dark:text-emerald-200">Retest Verdict: {retestResult.diff.verdict}</div>
             <div className="mt-1 text-slate-600">
-              Status: <span className="font-mono text-rose-600">{retestResult.diff.status_before}</span> →{" "}
-              <span className="font-mono text-emerald-700 font-bold">{retestResult.diff.status_after}</span>
+              Status: <span className="font-mono text-rose-600 dark:text-rose-300">{retestResult.diff.status_before}</span> →{" "}
+              <span className="font-mono text-emerald-700 font-bold dark:text-emerald-300">{retestResult.diff.status_after}</span>
               {" · "}Latency: {retestResult.diff.latency_after_ms} ms
             </div>
           </div>
